@@ -25,15 +25,11 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          api-level: '37'
-          packages: 'platform-tools,platforms;android-37,build-tools;37.0.0'
-
-      - name: Install platform 37.2 (compileSdk minor for miuix rc06)
+      - name: Install Android SDK components
         run: |
-          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --sdk_root=$ANDROID_HOME "platforms;android-37.2"
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null 2>&1
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager \
+            "platform-tools" "platforms;android-37.2" "build-tools;37.0.0"
 
       - name: Grant jniLibs exec permission
         run: chmod -R +x app/src/main/jniLibs
