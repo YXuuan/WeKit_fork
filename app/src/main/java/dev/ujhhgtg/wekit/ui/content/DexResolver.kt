@@ -90,23 +90,15 @@ fun DexResolver(
     }
 
     fun startResolution() {
-        phase = if (items.size < CLOUD_MIN_ITEMS) DialogPhase.ResolvingLocal(items.size) else DialogPhase.DownloadingCloud
+        // Fork build: cloud Dex resolution is disabled — the module must not depend on the
+        // author's distribution infrastructure. Resolution always runs on-device (slower on
+        // first run / after a WeChat update, then cached in WeChat's private wekit/ directory).
+        phase = DialogPhase.ResolvingLocal(items.size)
         scope.launch {
             if (mode == DexResolutionMode.Rerun) {
                 withContext(Dispatchers.IO) { DexCacheManager.clearAllCache() }
             }
-            val remainingItems = if (items.size < CLOUD_MIN_ITEMS) {
-                items
-            } else {
-                try {
-                    CloudDexResolver.resolve(items).remainingItems
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (error: Exception) {
-                    WeLogger.e(TAG, "cloud resolution failed", error)
-                    items
-                }
-            }
+            val remainingItems = items
             withContext(Dispatchers.Main.immediate) {
                 pendingItems = remainingItems
             }

@@ -3981,4 +3981,12 @@
     <plurals name="automation_rules_set">
         <item quantity="other">%1$d 項</item>
     </plurals>
+    <string name="feature_moments_notify_name">朋友圈通知</string>
+    <string name="feature_moments_notify_description">自動刷新完成後，指定好友發布新朋友圈時發送系統通知。需先開啟「自動刷新」。</string>
+    <string name="moments_notify_select_friends">選擇好友</string>
+    <string name="moments_notify_no_friends_hint">未選擇好友，不會發送通知</string>
+    <string name="moments_notify_selected_summary">已選擇 %1$d 位好友</string>
+    <string name="moments_notify_pick_button">選擇好友</string>
+    <string name="moments_notify_body_single">好友 %1$s 發布了新朋友圈</string>
+    <string name="moments_notify_body_multi">好友 %1$s 發布了新朋友圈</string>
 </resources>

@@ -3986,4 +3986,12 @@
         <item quantity="one">%1$d rule</item>
         <item quantity="other">%1$d rules</item>
     </plurals>
+    <string name="feature_moments_notify_name">Moments notifications</string>
+    <string name="feature_moments_notify_description">Send a system notification when selected friends post new Moments after an auto refresh. Requires Auto refresh.</string>
+    <string name="moments_notify_select_friends">Select friends</string>
+    <string name="moments_notify_no_friends_hint">No friends selected; notifications are off</string>
+    <string name="moments_notify_selected_summary">%1$d friends selected</string>
+    <string name="moments_notify_pick_button">Pick friends</string>
+    <string name="moments_notify_body_single">Friend %1$s posted a new Moment</string>
+    <string name="moments_notify_body_multi">Friends %1$s posted new Moments</string>
 </resources>

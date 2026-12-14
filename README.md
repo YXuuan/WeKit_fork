@@ -1,58 +1,46 @@
-# WeKit
+# WeKit Fork（1970.1 · 朋友圈通知版）
 
-适用于微信的增强模块，支持 Xposed 和 Zygisk 两种加载方式。
+本仓库 fork 自 [Ujhhgtg/WeKit](https://github.com/Ujhhgtg/WeKit)，基线为 **commit `e09e52aa`**（dev 分支，即官方 release `WeKit-1970-git+e09e52aa` 对应的源码），在其之上做最小改动。官方 git 历史完整保留。
 
-<img alt="fabric" height="56" src="https://cdn.jsdelivr.net/npm/@intergrav/devins-badges@3/assets/cozy/supported/fabric_vector.svg"> <img alt="forge" height="56" src="https://cdn.jsdelivr.net/npm/@intergrav/devins-badges@3/assets/cozy/unsupported/forge_vector.svg">
+> 本 fork 版本号：**1970.1**（versionCode 19701）
 
-<a href="https://ifdian.net/a/ujhhgtg"><img alt="buymeacoffee-plural" height="56" src="https://cdn.jsdelivr.net/npm/@intergrav/devins-badges@3/assets/cozy/donate/buymeacoffee-plural_vector.svg"></a>
-<a href="https://docs.wekit.ujhhgtg.dev"><img alt="文档" height="56" src="https://cdn.jsdelivr.net/npm/@intergrav/devins-badges@3/assets/cozy/documentation/gitbook_vector.svg"></a>
+## 相对官方基线的改动
 
-## 文档
+| # | 文件 | 改动 |
+|---|---|---|
+| 1 | `features/items/notifications/MomentsNotify.kt`（新增） | **朋友圈通知**：「自动刷新」完成且 SnsInfo 落库后，检测指定好友（全屏多选、按 wxid 存储）的新朋友圈，合并为一条系统通知（独立渠道 `wekit_moments_notify`，点击打开微信朋友圈页）。**周期水位线**语义：每次刷新只比较上一次刷新之后新出现的圈，扫描窗口不随使用时间增长；首次开启不补历史；按 snsId 去重。复用 `AutoRefresh` 的公开刷新监听器，零新增 DexKit hook |
+| 2 | `utils/AppUpdater.kt` | **移除更新检查网络通道**：`checkForUpdate()` 恒返回「已是最新」，`downloadAndInstall()` 空实现，删除 OkHttp/DownloadManager 下载代码。模块对作者分发基础设施零依赖 |
+| 3 | `ui/content/DexResolver.kt` | **禁用云端 Dex 解析**：Dex 解析对话框不再从作者 GitHub release 下载云端缓存，恒走设备本地解析（失败兜底逻辑一并移除） |
+| 4 | `res/values*/strings.xml`（三个语言目录） | 新增朋友圈通知相关 8 条字符串 |
+| 5 | `app/build.gradle.kts`、`gradle/libs.versions.toml` | 构建适配：固定版本号 **1970.1**（不依赖 git 命令）；miuix 固定为 Maven Central 可解析版本（ui/nav/core/squircle/icons/material → 0.9.5-rc06，blur/shader → 0.9.4）；`material-color-utilities` 固定 5.0.1；compileSdk minor=2；lint `abortOnError=false` |
+| 6 | `.github/workflows/build.yml`（新增）、`tools/BuildModuleZip.java`（新增） | CI：JDK 21 + Android SDK（37.2）→ `gradlew assembleDebug` → 上传 APK artifact + 生成并上传可直接刷入的 Zygisk 模块 ZIP |
+| 7 | `app/src/main/jniLibs/arm64-v8a/*`（7 个 .so 入库） | 原生库取自官方同 commit release，CI/本地构建均无需 Rust 工具链 |
+| 8 | `README.md`（本文件） | — |
 
-请参阅 [文档](https://docs.wekit.ujhhgtg.dev) 以使用本模块。
+**未改动**：`AutoRefresh`、自动点赞、自动转发、自定义通知等全部现有功能一行未动；无 Manifest 改动；`EnvironmentHider` 等隐私保护代码完整保留。
 
-- [🚀 快速开始](https://docs.wekit.ujhhgtg.dev/getting-started)
-- [📥 安装指南](https://docs.wekit.ujhhgtg.dev/installation)
-- [🧩 Zygisk 模式](https://docs.wekit.ujhhgtg.dev/zygisk)
-- [⚙️ 配置指南](https://docs.wekit.ujhhgtg.dev/configuration)
-- [❓ 常见问题](https://docs.wekit.ujhhgtg.dev/faq)
-- [🛠 开发指南](https://docs.wekit.ujhhgtg.dev/development)
+## ⚠️ 注意事项（安装前必读）
 
-## 翻译 / Translation
+1. **无自动更新**：更新检查网络通道已移除，模块不会检查/下载更新。升级由你手动管理（安装本 fork 构建的新 APK / 模块 ZIP）。
+2. **云端 Dex 解析已禁用**：首次安装、或微信大版本更新后首次启动时，模块会在**设备本地**解析 DexKit（弹窗显示进度，首次较慢、一次性）。两种加速办法：
+   - 若之前装过官方版（同包名 `dev.ujhhgtg.wekit`），Dex 缓存存于微信私有目录 `filesDir/wekit/`，**可直接复用**，无需重新解析；
+   - 或先安装一次官方版完成 Dex 解析，再安装本 fork（缓存即被共享）。
+   解析完成后功能正常使用，与官方版一致。
+3. **微信版本范围**：与官方版相同，仅支持微信 **8.0.65–8.0.79**。超出范围的微信版本模块可能不生效（这是上游限制，非本 fork 引入）。
+4. **签名不同，无法覆盖安装**：本 fork 为 debug 签名，与官方 APK 安装冲突。切换需先 `adb uninstall dev.ujhhgtg.wekit`。**卸载会清除模块配置**（存于微信私有目录），建议切换前截图记录各功能开关状态。
+5. **依赖版本差异**：miuix 使用 Maven Central 发布版（0.9.5-rc06 / blur-shader 0.9.4）替代官方的 GitHub Packages SNAPSHOT（`0.9.4-5c91d5e5-SNAPSHOT`），bytecode 有细微版本差，功能无影响；CI 构建因此无需 GitHub Packages 认证。
+6. **KernelSU / Zygisk 安装**：CI 产出双格式 APK 与干净的模块 ZIP（无 APK 签名块）。KernelSU → 安装模块 → 选 ZIP；WebUI 勾选注入目标（微信）→ 重启设备 → 重启微信。LSPosed 模式则照常安装 APK + 作用域勾微信。
+7. **隐私**：无遥测、无云控、无远程开关；朋友圈通知功能纯本地（本地 SQLite 查询 + 系统通知，零网络）。`EnvironmentHider` 在微信环境上报前抹除 root/Xposed 痕迹，完整保留。
 
-[![Translation status](https://hosted.weblate.org/widget/wekit/wekit/svg-badge.svg)](https://hosted.weblate.org/projects/wekit/wekit/)
+## 构建
 
-欢迎通过 [Hosted Weblate](https://hosted.weblate.org/projects/wekit/wekit/) 参与简体中文和
-繁体中文翻译。贡献流程、术语和本地校验说明见[翻译贡献指南](docs/translations/index.md)。
+CI（推荐）：push 到 `main` 分支自动触发 `.github/workflows/build.yml`，产物：
+- `wekit-fork-1970.1-apk`（APK，LSPosed 用）
+- `wekit-fork-1970.1-zygisk-module`（模块 ZIP，KernelSU 用）
 
-## 联系
-
-[Telegram 超级群组](https://t.me/+7j5dJ6g16B43OWVl)
-
-[爱发电](https://ifdian.net/a/ujhhgtg)
+本地：`JDK 21 + Android SDK（platform-37.2/build-tools）` 后 `./gradlew assembleDebug`。
 
 ## 致谢
 
-[WeKit 上游](https://github.com/cwuom/WeKit)
-
-[WAuxiliary](https://github.com/HdShare/WAuxiliary_Public)
-
-[NewMiko](https://github.com/dartcv/NewMiko/blob/archives/)
-
-[QAuxiliary](https://github.com/cinit/QAuxiliary)
-
-[FingerprintPay](https://github.com/eritpchy/FingerprintPay)
-
-[WADN](https://github.com/Ujhhgtg/wauxv_deobf_new) [WAD](https://github.com/Ujhhgtg/wauxv_deobf)
-
-*^^^ 如果你需要一些我尚未从 WAuxiliary ~~抄袭~~提取的功能, 你可以自行从此处移植; 欢迎 PR!*
-
-[FunBox](https://github.com/Ujhhgtg/funbox_deobf)
-
-[I-Am-Pad](https://github.com/Houvven/I-Am-Pad)
-
----
-
-<p align="center">
-  <img src="https://github.com/Coopydood/ultimate-macOS-KVM/assets/39441479/39d78d4b-8ce8-44f4-bba7-fefdbf2f80db" width="10%"> </img>
-</p>
+- 上游：[Ujhhgtg/WeKit](https://github.com/Ujhhgtg/WeKit)（原作者 Ujhhgtg，GPL-3.0）
+- 朋友圈通知复用上游「自动点赞」的 SnsInfo 查询与刷新监听模式

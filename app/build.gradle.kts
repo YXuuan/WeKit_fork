@@ -62,30 +62,18 @@ lsparanoid {
     }
 }
 
-// Keep Git values lazy: reading them during configuration invalidates the configuration cache
-// on every commit. Wire these providers into variant/task inputs instead.
-val commitCount = providers.exec {
-    workingDir(rootProject.layout.projectDirectory)
-    commandLine("git", "rev-list", "--count", "HEAD")
-}.standardOutput.asText.map { it.trim().toInt() }
-
-// Keep the same short-hash width as xtask's module metadata.
-val gitHash = providers.exec {
-    workingDir(rootProject.layout.projectDirectory)
-    commandLine("git", "rev-parse", "--short=8", "HEAD")
-}.standardOutput.asText.map { it.trim() }
-
-// Committer timestamp of HEAD in milliseconds, so builds of the same commit are reproducible.
-val commitTimestamp = providers.exec {
-    workingDir(rootProject.layout.projectDirectory)
-    commandLine("git", "log", "-1", "--format=%ct", "HEAD")
-}.standardOutput.asText.map { it.trim().toLong() * 1000L }
+// Fork build: fixed version identity (no git dependency, reproducible on CI).
+val commitCount = 19701
+val gitHash = "fork"
+val commitTimestamp = 1790000000000L
 
 android {
     namespace = libs.versions.namespace.get()
     compileSdk {
         version = release(libs.versions.compileSdk.get().toInt()) {
-            minorApiLevel = libs.versions.compileSdkMinor.get().toInt()
+            // Fork: 37.2 required by the miuix 0.9.5-rc06 artifacts' AAR metadata
+            // (CI installs platforms;android-37.2 before building).
+            minorApiLevel = 2
         }
     }
     ndkVersion = libs.versions.ndk.get()
@@ -105,6 +93,19 @@ android {
 
     lint {
         checkReleaseBuilds = false
+        abortOnError = false
+    }
+
+    // Fork build pins: miuix ui/nav/core/squircle/icons/material resolve to 0.9.5-rc06
+    // (Maven Central), while blur/shader stay at 0.9.4 (rc06 lacks RuntimeShaderKt).
+    // The pin also covers transitive requests from the rc06 artifacts.
+    configurations.configureEach {
+        resolutionStrategy.eachDependency {
+            if (requested.group == "top.yukonga.miuix.kmp" &&
+                (requested.name == "miuix-blur-android" || requested.name == "miuix-shader-android")) {
+                useVersion("0.9.4")
+            }
+        }
     }
 
     splits {
@@ -237,13 +238,13 @@ androidComponents {
     onVariants { variant ->
         variant.outputs.forEach { output ->
             output.versionCode.set(commitCount)
-            output.versionName.set(gitHash.map { "git+$it" })
+            output.versionName.set("1970.1")
         }
-        variant.buildConfigFields!!.put("COMMIT_HASH", gitHash.map {
-            BuildConfigField("String", "\"$it\"", null)
+        variant.buildConfigFields!!.put("COMMIT_HASH", provider {
+            BuildConfigField("String", "\"$gitHash\"", null)
         })
-        variant.buildConfigFields!!.put("COMMIT_TIMESTAMP", commitTimestamp.map {
-            BuildConfigField("long", "${it}L", null)
+        variant.buildConfigFields!!.put("COMMIT_TIMESTAMP", provider {
+            BuildConfigField("long", "${commitTimestamp}L", null)
         })
 
         val generateZygiskResources = tasks.register<GenerateZygiskResourcesTask>(

@@ -1,0 +1,64 @@
+name: Build Fork
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          api-level: '37'
+          packages: 'platform-tools,platforms;android-37,build-tools;37.0.0'
+
+      - name: Install platform 37.2 (compileSdk minor for miuix rc06)
+        run: |
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --sdk_root=$ANDROID_HOME "platforms;android-37.2"
+
+      - name: Grant jniLibs exec permission
+        run: chmod -R +x app/src/main/jniLibs
+
+      - name: Build debug APK
+        run: ./gradlew assembleDebug --no-daemon
+
+      - name: Build clean Zygisk module zip
+        run: |
+          mkdir -p build-tools
+          javac tools/BuildModuleZip.java -d build-tools
+          java -cp build-tools BuildModuleZip \
+            app/build/outputs/apk/debug/app-debug.apk \
+            wekit-fork-1970.1-zygisk-module.zip 19701 "1970.1"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: wekit-fork-1970.1-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
+
+      - name: Upload module zip artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: wekit-fork-1970.1-zygisk-module
+          path: wekit-fork-1970.1-zygisk-module.zip
+          retention-days: 30
