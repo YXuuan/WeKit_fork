@@ -39,14 +39,14 @@ jobs:
       - name: Build release APK (normal logs)
         # Fork: disable lsparanoid entirely (-Pprotect=false); no native toolchain
         # needed, release builds identically to debug.
-        run: ./gradlew assembleRelease --no-daemon --refresh-dependencies -Pprotect=false
+        run: ./gradlew assembleRelease --no-daemon -Pprotect=false
 
       - name: Build debug APK (detailed debug logs)
-        run: ./gradlew assembleDebug --no-daemon --refresh-dependencies
+        run: ./gradlew assembleDebug --no-daemon -Pprotect=false
 
       - name: Verify material-color-utilities version
         run: |
-          bad=$(./gradlew :app:dependencies --configuration debugRuntimeClasspath --no-daemon --refresh-dependencies \
+          bad=$(./gradlew :app:dependencies --configuration debugRuntimeClasspath --no-daemon \
             | grep -E "com\.materialkolor:material-color-utilities" | grep -v "5\.0\.1" || true)
           if [ -n "$bad" ]; then
             echo "material-color-utilities resolved to a non-5.0.1 version:"
