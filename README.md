@@ -12,7 +12,7 @@
 | 2 | `utils/AppUpdater.kt` | **移除更新检查网络通道**：`checkForUpdate()` 恒返回「已是最新」，`downloadAndInstall()` 空实现，删除 OkHttp/DownloadManager 下载代码。模块对作者分发基础设施零依赖 |
 | 3 | `ui/content/DexResolver.kt` | **禁用云端 Dex 解析**：Dex 解析对话框不再从作者 GitHub release 下载云端缓存，恒走设备本地解析（失败兜底逻辑一并移除） |
 | 4 | `res/values*/strings.xml`（三个语言目录） | 新增朋友圈通知相关 8 条字符串 |
-| 5 | `app/build.gradle.kts`、`gradle/libs.versions.toml` | 构建适配：固定 versionCode **19701**，versionName `git+<short-hash>`（从 git 读取）；release 关闭 LSpeciallyParanoid 优化（`optimization.enable = false`，fork CI 不装原生工具链）；miuix 固定为 Maven Central 可解析版本（ui/nav/core/squircle/icons/material → 0.9.5-rc06，blur/shader → 0.9.4）；`material-color-utilities` 固定 5.0.1（6.1.0 移除了 `com.materialkolor.scheme.DynamicScheme`，会导致微信启动崩溃）；compileSdk minor=2；lint `abortOnError=false` |
+| 5 | `app/build.gradle.kts`、`gradle/libs.versions.toml` | 构建适配：固定 versionCode **19701**，versionName `git+<short-hash>`（从 git 读取）；release 关闭 LSpeciallyParanoid 原生优化（`optimization.enable = false` + `-PlspBackend=jvm`，fork CI 不装 O-MVLL 原生工具链，字符串保护仍由 JVM backend 承担）；miuix 固定为 Maven Central 可解析版本（ui/nav/core/squircle/icons/material → 0.9.5-rc06，blur/shader → 0.9.4）；`material-color-utilities` 固定 5.0.1（6.1.0 移除了 `com.materialkolor.scheme.DynamicScheme`，会导致微信启动崩溃）；compileSdk minor=2；lint `abortOnError=false` |
 | 6 | `.github/workflows/build.yml`（新增） | CI：JDK 21 + Android SDK（37.2）→ 构建 release APK（正常日志）+ debug APK（详细调试日志）→ 发布到 GitHub Release |
 | 7 | `app/src/main/jniLibs/arm64-v8a/*`（7 个 .so 入库） | 原生库取自官方同 commit release，CI/本地构建均无需 Rust 工具链 |
 | 8 | `README.md`（本文件） | — |

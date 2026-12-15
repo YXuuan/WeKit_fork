@@ -37,7 +37,9 @@ jobs:
         run: chmod -R +x app/src/main/jniLibs
 
       - name: Build release APK (normal logs)
-        run: ./gradlew assembleRelease --no-daemon --refresh-dependencies
+        # Fork: JVM backend (no O-MVLL native toolchain needed); still protects
+        # module strings via the JVM string protection.
+        run: ./gradlew assembleRelease --no-daemon --refresh-dependencies -PlspBackend=jvm
 
       - name: Build debug APK (detailed debug logs)
         run: ./gradlew assembleDebug --no-daemon --refresh-dependencies
