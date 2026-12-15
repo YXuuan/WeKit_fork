@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -58,3 +58,20 @@ jobs:
           name: wekit-fork-1970.1-zygisk-module
           path: wekit-fork-1970.1-zygisk-module.zip
           retention-days: 30
+
+      - name: Publish to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: 1970.1
+          name: WeKit Fork 1970.1
+          body: |
+            WeKit fork build (baseline e09e52aa + moments notification, updater network & cloud dex removed).
+            Built from commit ${{ github.sha }}.
+
+            Assets:
+            - `wekit-fork-1970.1-apk.apk` — install via LSPosed (uninstall official first)
+            - `wekit-fork-1970.1-zygisk-module.zip` — flash via KernelSU
+          files: |
+            app/build/outputs/apk/debug/app-debug.apk
+            wekit-fork-1970.1-zygisk-module.zip
+          fail_on_unmatched_files: true

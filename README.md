@@ -12,7 +12,7 @@
 | 2 | `utils/AppUpdater.kt` | **移除更新检查网络通道**：`checkForUpdate()` 恒返回「已是最新」，`downloadAndInstall()` 空实现，删除 OkHttp/DownloadManager 下载代码。模块对作者分发基础设施零依赖 |
 | 3 | `ui/content/DexResolver.kt` | **禁用云端 Dex 解析**：Dex 解析对话框不再从作者 GitHub release 下载云端缓存，恒走设备本地解析（失败兜底逻辑一并移除） |
 | 4 | `res/values*/strings.xml`（三个语言目录） | 新增朋友圈通知相关 8 条字符串 |
-| 5 | `app/build.gradle.kts`、`gradle/libs.versions.toml` | 构建适配：固定版本号 **1970.1**（不依赖 git 命令）；miuix 固定为 Maven Central 可解析版本（ui/nav/core/squircle/icons/material → 0.9.5-rc06，blur/shader → 0.9.4）；`material-color-utilities` 固定 5.0.1；compileSdk minor=2；lint `abortOnError=false` |
+| 5 | `app/build.gradle.kts`、`gradle/libs.versions.toml` | 构建适配：固定版本号 **1970.1**（不依赖 git 命令）；miuix 固定为 Maven Central 可解析版本（ui/nav/core/squircle/icons/material → 0.9.5-rc06，blur/shader → 0.9.4）；`material-color-utilities` 固定 5.0.1（6.1.0 移除了 `com.materialkolor.scheme.DynamicScheme`，会导致微信启动崩溃）；compileSdk minor=2；lint `abortOnError=false` |
 | 6 | `.github/workflows/build.yml`（新增）、`tools/BuildModuleZip.java`（新增） | CI：JDK 21 + Android SDK（37.2）→ `gradlew assembleDebug` → 上传 APK artifact + 生成并上传可直接刷入的 Zygisk 模块 ZIP |
 | 7 | `app/src/main/jniLibs/arm64-v8a/*`（7 个 .so 入库） | 原生库取自官方同 commit release，CI/本地构建均无需 Rust 工具链 |
 | 8 | `README.md`（本文件） | — |
@@ -35,8 +35,8 @@
 ## 构建
 
 CI（推荐）：push 到 `main` 分支自动触发 `.github/workflows/build.yml`，产物：
-- `wekit-fork-1970.1-apk`（APK，LSPosed 用）
-- `wekit-fork-1970.1-zygisk-module`（模块 ZIP，KernelSU 用）
+- GitHub Release [`1970.1`](https://github.com/YXuuan/WeKit_fork/releases/tag/1970.1)：APK（LSPosed 用）+ 模块 ZIP（KernelSU 用）
+- Actions Artifacts 亦有同样两个产物（保留 30 天）
 
 本地：`JDK 21 + Android SDK（platform-37.2/build-tools）` 后 `./gradlew assembleDebug`。
 

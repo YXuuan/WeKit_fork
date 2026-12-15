@@ -99,11 +99,18 @@ android {
     // Fork build pins: miuix ui/nav/core/squircle/icons/material resolve to 0.9.5-rc06
     // (Maven Central), while blur/shader stay at 0.9.4 (rc06 lacks RuntimeShaderKt).
     // The pin also covers transitive requests from the rc06 artifacts.
+    // material-color-utilities must stay at 5.0.1: 6.1.0 (pulled transitively by miuix
+    // rc06) moved DynamicScheme to com.materialkolor.dynamiccolor, breaking the
+    // compiled WeKit theme code at runtime (NoClassDefFoundError on WeChat start).
     configurations.configureEach {
         resolutionStrategy.eachDependency {
             if (requested.group == "top.yukonga.miuix.kmp" &&
                 (requested.name == "miuix-blur-android" || requested.name == "miuix-shader-android")) {
                 useVersion("0.9.4")
+            }
+            if (requested.group == "com.materialkolor" &&
+                requested.name == "material-color-utilities") {
+                useVersion("5.0.1")
             }
         }
     }
