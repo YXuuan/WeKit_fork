@@ -91,7 +91,7 @@ object MomentsKeywordFilter : ClickableFeature() {
         val rescan = object : Runnable {
             override fun run() {
                 if (root.windowToken == null) return
-                runCatching { root.findViewWhich { it is WxRecyclerView }?.let { scanVisibleItems(it) } }
+                runCatching { root.findViewWhich { it is WxRecyclerView }?.let { scanVisibleItems(it as ViewGroup) } }
                     .onFailure { WeLogger.w(TAG, "periodic rescan failed", it) }
                 handler.postDelayed(this, RESCAN_INTERVAL_MS)
             }
