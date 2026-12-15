@@ -18,6 +18,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Set up JDK 21
         uses: actions/setup-java@v5
@@ -34,7 +36,10 @@ jobs:
       - name: Grant jniLibs exec permission
         run: chmod -R +x app/src/main/jniLibs
 
-      - name: Build debug APK
+      - name: Build release APK (normal logs)
+        run: ./gradlew assembleRelease --no-daemon --refresh-dependencies
+
+      - name: Build debug APK (detailed debug logs)
         run: ./gradlew assembleDebug --no-daemon --refresh-dependencies
 
       - name: Verify material-color-utilities version
@@ -47,32 +52,15 @@ jobs:
             exit 1
           fi
 
-      - name: Build clean Zygisk module zip
-        run: |
-          mkdir -p build-tools
-          javac tools/BuildModuleZip.java -d build-tools
-          java -cp build-tools BuildModuleZip \
-            app/build/outputs/apk/debug/app-debug.apk \
-            wekit-fork-1970.1-zygisk-module.zip 19701 "1970.1"
-
-      - name: Upload APK artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: wekit-fork-1970.1-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
-          retention-days: 30
-
-      - name: Upload module zip artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: wekit-fork-1970.1-zygisk-module
-          path: wekit-fork-1970.1-zygisk-module.zip
-          retention-days: 30
-
       - name: Prepare release assets
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk WeKit_fork_1970.1.apk
-          cp wekit-fork-1970.1-zygisk-module.zip WeKit_fork_1970.1_zygisk-module.zip
+          SHORT_SHA=$(git rev-parse --short=8 HEAD)
+          cp app/build/outputs/apk/release/app-release.apk "WeKit_fork_git+${SHORT_SHA}.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "WeKit_fork_git+${SHORT_SHA}_debug.apk"
+          # KernelSU/Zygisk: rename APK as .zip (original approach)
+          cp "WeKit_fork_git+${SHORT_SHA}.apk" "WeKit_fork_git+${SHORT_SHA}.zip"
+          echo "Assets ready:"
+          ls -la WeKit_fork_git+*
 
       - name: Publish to GitHub Release
         uses: softprops/action-gh-release@v2
@@ -84,9 +72,9 @@ jobs:
             Built from commit ${{ github.sha }}.
 
             Assets:
-            - `WeKit_fork_1970.1.apk` — install via LSPosed (uninstall official first)
-            - `WeKit_fork_1970.1_zygisk-module.zip` — flash via KernelSU
+            - `WeKit_fork_git+<sha>.apk` — release build (normal logs), install via LSPosed or rename to .zip for KernelSU
+            - `WeKit_fork_git+<sha>_debug.apk` — debug build (detailed debug logs), for troubleshooting
           files: |
-            WeKit_fork_1970.1.apk
-            WeKit_fork_1970.1_zygisk-module.zip
+            WeKit_fork_git+*.apk
+            WeKit_fork_git+*.zip
           fail_on_unmatched_files: true

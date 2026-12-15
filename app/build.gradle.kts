@@ -64,8 +64,14 @@ lsparanoid {
 
 // Fork build: fixed version identity (no git dependency, reproducible on CI).
 val commitCount = 19701
-val gitHash = "fork"
-val commitTimestamp = 1790000000000L
+val gitHash = providers.exec {
+    workingDir(rootProject.layout.projectDirectory)
+    commandLine("git", "rev-parse", "--short=8", "HEAD")
+}.standardOutput.asText.map { it.trim() }
+val commitTimestamp = providers.exec {
+    workingDir(rootProject.layout.projectDirectory)
+    commandLine("git", "log", "-1", "--format=%ct", "HEAD")
+}.standardOutput.asText.map { it.trim().toLong() * 1000L }
 
 android {
     namespace = libs.versions.namespace.get()
@@ -245,7 +251,7 @@ androidComponents {
     onVariants { variant ->
         variant.outputs.forEach { output ->
             output.versionCode.set(commitCount)
-            output.versionName.set("1970.1")
+            output.versionName.set(gitHash.map { "git+$it" })
         }
         variant.buildConfigFields!!.put("COMMIT_HASH", provider {
             BuildConfigField("String", "\"$gitHash\"", null)

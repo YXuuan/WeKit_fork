@@ -1,8 +1,8 @@
-# WeKit Fork（1970.1 · 朋友圈通知版）
+# WeKit Fork — 个人分支
 
-本仓库 fork 自 [Ujhhgtg/WeKit](https://github.com/Ujhhgtg/WeKit)，基线为 **commit `e09e52aa`**（dev 分支，即官方 release `WeKit-1970-git+e09e52aa` 对应的源码），在其之上做最小改动。官方 git 历史完整保留。
+本仓库 fork 自 [Ujhhgtg/WeKit](https://github.com/Ujhhgtg/WeKit)，基线为 **commit `e09e52aa`**（dev 分支，即官方 release `WeKit-1970-git+e09e52aa` 对应的源码）。官方 git 历史完整保留。
 
-> 本 fork 版本号：**1970.1**（versionCode 19701）
+> 本 fork 版本号：**1970.1**（versionCode 19701），versionName 格式 `git+xxxx`（参照原版）。
 
 ## 相对官方基线的改动
 
@@ -12,8 +12,8 @@
 | 2 | `utils/AppUpdater.kt` | **移除更新检查网络通道**：`checkForUpdate()` 恒返回「已是最新」，`downloadAndInstall()` 空实现，删除 OkHttp/DownloadManager 下载代码。模块对作者分发基础设施零依赖 |
 | 3 | `ui/content/DexResolver.kt` | **禁用云端 Dex 解析**：Dex 解析对话框不再从作者 GitHub release 下载云端缓存，恒走设备本地解析（失败兜底逻辑一并移除） |
 | 4 | `res/values*/strings.xml`（三个语言目录） | 新增朋友圈通知相关 8 条字符串 |
-| 5 | `app/build.gradle.kts`、`gradle/libs.versions.toml` | 构建适配：固定版本号 **1970.1**（不依赖 git 命令）；miuix 固定为 Maven Central 可解析版本（ui/nav/core/squircle/icons/material → 0.9.5-rc06，blur/shader → 0.9.4）；`material-color-utilities` 固定 5.0.1（6.1.0 移除了 `com.materialkolor.scheme.DynamicScheme`，会导致微信启动崩溃）；compileSdk minor=2；lint `abortOnError=false` |
-| 6 | `.github/workflows/build.yml`（新增）、`tools/BuildModuleZip.java`（新增） | CI：JDK 21 + Android SDK（37.2）→ `gradlew assembleDebug` → 上传 APK artifact + 生成并上传可直接刷入的 Zygisk 模块 ZIP |
+| 5 | `app/build.gradle.kts`、`gradle/libs.versions.toml` | 构建适配：固定 versionCode **19701**，versionName `git+<short-hash>`（从 git 读取）；miuix 固定为 Maven Central 可解析版本（ui/nav/core/squircle/icons/material → 0.9.5-rc06，blur/shader → 0.9.4）；`material-color-utilities` 固定 5.0.1（6.1.0 移除了 `com.materialkolor.scheme.DynamicScheme`，会导致微信启动崩溃）；compileSdk minor=2；lint `abortOnError=false` |
+| 6 | `.github/workflows/build.yml`（新增） | CI：JDK 21 + Android SDK（37.2）→ 构建 release APK（正常日志）+ debug APK（详细调试日志）→ 发布到 GitHub Release |
 | 7 | `app/src/main/jniLibs/arm64-v8a/*`（7 个 .so 入库） | 原生库取自官方同 commit release，CI/本地构建均无需 Rust 工具链 |
 | 8 | `README.md`（本文件） | — |
 
@@ -21,7 +21,7 @@
 
 ## ⚠️ 注意事项（安装前必读）
 
-1. **无自动更新**：更新检查网络通道已移除，模块不会检查/下载更新。升级由你手动管理（安装本 fork 构建的新 APK / 模块 ZIP）。
+1. **无自动更新**：更新检查网络通道已移除，模块不会检查/下载更新。升级由你手动管理（安装本 fork 构建的新 APK）。
 2. **云端 Dex 解析已禁用**：首次安装、或微信大版本更新后首次启动时，模块会在**设备本地**解析 DexKit（弹窗显示进度，首次较慢、一次性）。两种加速办法：
    - 若之前装过官方版（同包名 `dev.ujhhgtg.wekit`），Dex 缓存存于微信私有目录 `filesDir/wekit/`，**可直接复用**，无需重新解析；
    - 或先安装一次官方版完成 Dex 解析，再安装本 fork（缓存即被共享）。
@@ -29,16 +29,20 @@
 3. **微信版本范围**：与官方版相同，仅支持微信 **8.0.65–8.0.79**。超出范围的微信版本模块可能不生效（这是上游限制，非本 fork 引入）。
 4. **签名不同，无法覆盖安装**：本 fork 为 debug 签名，与官方 APK 安装冲突。切换需先 `adb uninstall dev.ujhhgtg.wekit`。**卸载会清除模块配置**（存于微信私有目录），建议切换前截图记录各功能开关状态。
 5. **依赖版本差异**：miuix 使用 Maven Central 发布版（0.9.5-rc06 / blur-shader 0.9.4）替代官方的 GitHub Packages SNAPSHOT（`0.9.4-5c91d5e5-SNAPSHOT`），bytecode 有细微版本差，功能无影响；CI 构建因此无需 GitHub Packages 认证。
-6. **KernelSU / Zygisk 安装**：CI 产出双格式 APK 与干净的模块 ZIP（无 APK 签名块）。KernelSU → 安装模块 → 选 ZIP；WebUI 勾选注入目标（微信）→ 重启设备 → 重启微信。LSPosed 模式则照常安装 APK + 作用域勾微信。
+6. **KernelSU / Zygisk 安装**：将 release APK 改名为 `.zip` 后缀，用 KernelSU 安装模块 → WebUI 勾选注入目标（微信）→ 重启设备 → 重启微信。LSPosed 模式则照常安装 APK + 作用域勾微信。
 7. **隐私**：无遥测、无云控、无远程开关；朋友圈通知功能纯本地（本地 SQLite 查询 + 系统通知，零网络）。`EnvironmentHider` 在微信环境上报前抹除 root/Xposed 痕迹，完整保留。
 
-## 构建
+## 构建产物
 
-CI（推荐）：push 到 `main` 分支自动触发 `.github/workflows/build.yml`，产物：
-- GitHub Release [`1970.1`](https://github.com/YXuuan/WeKit_fork/releases/tag/1970.1)：`WeKit_fork_1970.1.apk`（LSPosed 用）+ `WeKit_fork_1970.1_zygisk-module.zip`（KernelSU 用）
-- Actions Artifacts 亦有同样两个产物（保留 30 天）
+CI（推荐）：push 到 `main` 分支自动触发 `.github/workflows/build.yml`，产物发布到 GitHub Release tag `1970.1`：
 
-本地：`JDK 21 + Android SDK（platform-37.2/build-tools）` 后 `./gradlew assembleDebug`。
+| 文件 | 说明 |
+|---|---|
+| `WeKit_fork_git+<sha>.apk` | release 构建（正常日志），LSPosed 安装或改名 `.zip` 用 KernelSU 刷入 |
+| `WeKit_fork_git+<sha>.zip` | 同上 APK 的 `.zip` 副本（KernelSU 直接刷入） |
+| `WeKit_fork_git+<sha>_debug.apk` | debug 构建（含 `BuildConfig.DEBUG` 详细日志），排查问题时用 |
+
+本地：`JDK 21 + Android SDK（platform-37.2/build-tools）` 后 `./gradlew assembleRelease` 或 `./gradlew assembleDebug`。
 
 ## 致谢
 
