@@ -71,30 +71,53 @@ jobs:
           repo = os.environ["GITHUB_REPOSITORY"]
           tok = os.environ["GH_TOKEN"]
           sha = subprocess.check_output(["git", "rev-parse", "--short=8", "HEAD"]).decode().strip()
+          version = subprocess.check_output(["grep", "-oP", r'val commitCount = \K\d+',
+                                          "app/build.gradle.kts"]).decode().strip()
+          tag = "%d.%d" % (int(version) // 10, int(version) % 10)
+          with open(os.environ["GITHUB_ENV"], "a") as f:
+              f.write("TAG=%s\n" % tag)
           keep = {"WeKit_fork_git+%s.apk" % sha,
                   "WeKit_fork_git+%s_debug.apk" % sha}
-          req = urllib.request.Request(
-              "https://api.github.com/repos/%s/releases/tags/1970.1" % repo,
+          try:
+              req = urllib.request.Request(
+                  "https://api.github.com/repos/%s/releases/tags/%s" % (repo, tag),
+                  headers={"Authorization": "token %s" % tok, "User-Agent": "ci"})
+              data = json.load(urllib.request.urlopen(req))
+              for a in data["assets"]:
+                  name = urllib.parse.unquote(a["name"])
+                  if name in keep:
+                      continue
+                  print("deleting stale asset:", name)
+                  dreq = urllib.request.Request(
+                      "https://api.github.com/repos/%s/releases/assets/%d" % (repo, a["id"]),
+                      headers={"Authorization": "token %s" % tok, "User-Agent": "ci"}, method="DELETE")
+                  urllib.request.urlopen(dreq).read()
+          except Exception as e:
+              print("no existing release for cleanup yet:", e)
+          # Drop the superseded previous release entirely (current tag ships).
+          prev_major, prev_minor = int(version) // 10, int(version) % 10 - 1
+          prev_tag = "%d.%d" % (prev_major, prev_minor)
+          old = urllib.request.Request(
+              "https://api.github.com/repos/%s/releases/tags/%s" % (repo, prev_tag),
               headers={"Authorization": "token %s" % tok, "User-Agent": "ci"})
-          data = json.load(urllib.request.urlopen(req))
-          for a in data["assets"]:
-              name = urllib.parse.unquote(a["name"])
-              if name in keep:
-                  continue
-              print("deleting stale asset:", name)
+          try:
+              old_id = json.load(urllib.request.urlopen(old))["id"]
               dreq = urllib.request.Request(
-                  "https://api.github.com/repos/%s/releases/assets/%d" % (repo, a["id"]),
+                  "https://api.github.com/repos/%s/releases/%d" % (repo, old_id),
                   headers={"Authorization": "token %s" % tok, "User-Agent": "ci"}, method="DELETE")
               urllib.request.urlopen(dreq).read()
+              print("deleted superseded release 1970.1")
+          except Exception as e:
+              print("1970.1 release not present or already deleted:", e)
           EOF
 
       - name: Publish to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: 1970.1
-          name: WeKit Fork 1970.1
+          tag_name: ${{ env.TAG }}
+          name: WeKit Fork ${{ env.TAG }}
           body: |
-            WeKit fork build (baseline e09e52aa + moments notification, updater network & cloud dex removed).
+            WeKit fork build (baseline e09e52aa + moments notification, moments keyword filter, updater network & cloud dex removed).
             Built from commit ${{ github.sha }}.
 
             Assets:

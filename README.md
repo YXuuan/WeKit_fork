@@ -35,7 +35,7 @@
 
 ## 构建产物
 
-CI（推荐）：push 到 `main` 分支自动触发 `.github/workflows/build.yml`，产物发布到 GitHub Release tag `1970.1`：
+CI（推荐）：push 到 `main` 分支自动触发 `.github/workflows/build.yml`（tag 从 versionCode 自动推导，当前 `1970.2`），产物发布到 GitHub Release：
 
 | 文件 | 说明 |
 |---|---|
