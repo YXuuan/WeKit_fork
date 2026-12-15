@@ -185,7 +185,11 @@ android {
         }
 
         release {
-            optimization.enable = true
+            // Fork: disable LSpeciallyParanoid optimization (needs native O-MVLL
+            // toolchain that the fork CI does not install); the fork is not
+            // published to the Xposed repo, code protection is handled by
+            // EnvironmentHider etc.
+            optimization.enable = false
             signingConfig = signingConfigs.getByName(if (foundKeystore) "release" else "debug")
         }
     }
