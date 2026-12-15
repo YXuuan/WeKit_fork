@@ -4007,4 +4007,14 @@
     <string name="moments_notify_pick_button">选择好友</string>
     <string name="moments_notify_body_single">好友 %1$s 发布了新朋友圈</string>
     <string name="moments_notify_body_multi">好友 %1$s 发布了新朋友圈</string>
+    <string name="feature_moments_keyword_filter_name">朋友圈关键词屏蔽</string>
+    <string name="feature_moments_keyword_filter_description">按关键词隐藏朋友圈列表中的动态（单好友页除外）。</string>
+    <string name="moments_keyword_filter_global_summary">朋友圈列表的关键词规则</string>
+    <string name="moments_keyword_filter_enabled">开启关键词过滤</string>
+    <string name="moments_keyword_filter_enabled_on">已开启</string>
+    <string name="moments_keyword_filter_enabled_off">未开启</string>
+    <string name="moments_keyword_filter_keyword">关键词</string>
+    <string name="moments_keyword_filter_keyword_off">不过滤（显示全部）</string>
+    <string name="moments_keyword_filter_section_block">过滤开关</string>
+    <string name="moments_keyword_filter_section_match">匹配规则</string>
 </resources>

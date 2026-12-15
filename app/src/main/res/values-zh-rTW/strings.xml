@@ -3989,4 +3989,14 @@
     <string name="moments_notify_pick_button">選擇好友</string>
     <string name="moments_notify_body_single">好友 %1$s 發布了新朋友圈</string>
     <string name="moments_notify_body_multi">好友 %1$s 發布了新朋友圈</string>
+    <string name="feature_moments_keyword_filter_name">朋友圈關鍵詞屏蔽</string>
+    <string name="feature_moments_keyword_filter_description">按關鍵詞隱藏朋友圈列表中的動態（單好友頁除外）。</string>
+    <string name="moments_keyword_filter_global_summary">朋友圈列表的關鍵詞規則</string>
+    <string name="moments_keyword_filter_enabled">開啟關鍵詞過濾</string>
+    <string name="moments_keyword_filter_enabled_on">已開啟</string>
+    <string name="moments_keyword_filter_enabled_off">未開啟</string>
+    <string name="moments_keyword_filter_keyword">關鍵詞</string>
+    <string name="moments_keyword_filter_keyword_off">不過濾（顯示全部）</string>
+    <string name="moments_keyword_filter_section_block">過濾開關</string>
+    <string name="moments_keyword_filter_section_match">匹配規則</string>
 </resources>

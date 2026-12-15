@@ -2,20 +2,21 @@
 
 本仓库 fork 自 [Ujhhgtg/WeKit](https://github.com/Ujhhgtg/WeKit)，基线为 **commit `e09e52aa`**（dev 分支，即官方 release `WeKit-1970-git+e09e52aa` 对应的源码）。官方 git 历史完整保留。
 
-> 本 fork 版本号：**1970.1**（versionCode 19701），versionName 格式 `git+xxxx`（参照原版）。
+> 本 fork 版本号：**1970.2**（versionCode 19702），versionName 格式 `git+xxxx`（参照原版）。
 
 ## 相对官方基线的改动
 
 | # | 文件 | 改动 |
 |---|---|---|
 | 1 | `features/items/notifications/MomentsNotify.kt`（新增） | **朋友圈通知**：「自动刷新」完成且 SnsInfo 落库后，检测指定好友（全屏多选、按 wxid 存储）的新朋友圈，合并为一条系统通知（独立渠道 `wekit_moments_notify`，点击打开微信朋友圈页）。**周期水位线**语义：每次刷新只比较上一次刷新之后新出现的圈，扫描窗口不随使用时间增长；首次开启不补历史；按 snsId 去重。复用 `AutoRefresh` 的公开刷新监听器，零新增 DexKit hook |
-| 2 | `utils/AppUpdater.kt` | **移除更新检查网络通道**：`checkForUpdate()` 恒返回「已是最新」，`downloadAndInstall()` 空实现，删除 OkHttp/DownloadManager 下载代码。模块对作者分发基础设施零依赖 |
-| 3 | `ui/content/DexResolver.kt` | **禁用云端 Dex 解析**：Dex 解析对话框不再从作者 GitHub release 下载云端缓存，恒走设备本地解析（失败兜底逻辑一并移除） |
-| 4 | `res/values*/strings.xml`（三个语言目录） | 新增朋友圈通知相关 8 条字符串 |
-| 5 | `app/build.gradle.kts`、`gradle/libs.versions.toml` | 构建适配：固定 versionCode **19701**，versionName `git+<short-hash>`（从 git 读取）；release 禁用 lsparanoid 保护（`-Pprotect=false`，fork CI 不装原生工具链，构建与 debug 一致）；miuix 固定为 Maven Central 可解析版本（ui/nav/core/squircle/icons/material → 0.9.5-rc06，blur/shader → 0.9.4）；`material-color-utilities` 固定 5.0.1（6.1.0 移除了 `com.materialkolor.scheme.DynamicScheme`，会导致微信启动崩溃）；compileSdk minor=2；lint `abortOnError=false` |
-| 6 | `.github/workflows/build.yml`（新增） | CI：JDK 21 + Android SDK（37.2）→ 构建 release APK（正常日志）+ debug APK（详细调试日志）→ 发布到 GitHub Release |
-| 7 | `app/src/main/jniLibs/arm64-v8a/*`（7 个 .so 入库） | 原生库取自官方同 commit release，CI/本地构建均无需 Rust 工具链 |
-| 8 | `README.md`（本文件） | — |
+| 2 | `features/items/moments/MomentsKeywordFilter.kt` + `MomentsKeywordFilterAutomation.kt`（新增） | **朋友圈关键词屏蔽**：朋友圈列表项正文命中关键词（包含/精确/正则，复用「屏蔽消息-文本关键词」的 UI 与匹配语义）则 View 层隐藏（GONE）；滚动停止 settle 扫描 + 附着期间每秒周期重扫，对抗 RecyclerView 回收复用；单好友页（`SnsUserUI`）不挂过滤；作者为自己不屏蔽；纯图片动态不匹配。class-name 直钩 `ImproveSnsTimelineUI.onCreate`（DisplayDetails/AutoMomentsBase 同款模式），零新增 DexKit 解析；规则存自动化框架（未来可按好友分层） |
+| 3 | `utils/AppUpdater.kt` | **移除更新检查网络通道**：`checkForUpdate()` 恒返回「已是最新」，`downloadAndInstall()` 空实现，删除 OkHttp/DownloadManager 下载代码。模块对作者分发基础设施零依赖 |
+| 4 | `ui/content/DexResolver.kt` | **禁用云端 Dex 解析**：Dex 解析对话框不再从作者 GitHub release 下载云端缓存，恒走设备本地解析（失败兜底逻辑一并移除） |
+| 5 | `res/values*/strings.xml`（三个语言目录） | 新增朋友圈通知相关 8 条字符串 + 朋友圈关键词屏蔽相关 10 条字符串 |
+| 6 | `app/build.gradle.kts`、`gradle/libs.versions.toml` | 构建适配：固定 versionCode **19702**，versionName `git+<short-hash>`（从 git 读取）；release 禁用 lsparanoid 保护（`-Pprotect=false`，fork CI 不装原生工具链，构建与 debug 一致）；miuix 固定为 Maven Central 可解析版本（ui/nav/core/squircle/icons/material → 0.9.5-rc06，blur/shader → 0.9.4）；`material-color-utilities` 固定 5.0.1（6.1.0 移除了 `com.materialkolor.scheme.DynamicScheme`，会导致微信启动崩溃）；compileSdk minor=2；lint `abortOnError=false` |
+| 7 | `.github/workflows/build.yml`（新增） | CI：JDK 21 + Android SDK（37.2）→ 构建 release APK（正常日志）+ debug APK（详细调试日志）→ 发布到 GitHub Release |
+| 8 | `app/src/main/jniLibs/arm64-v8a/*`（7 个 .so 入库） | 原生库取自官方同 commit release，CI/本地构建均无需 Rust 工具链 |
+| 9 | `README.md`（本文件） | — |
 
 **未改动**：`AutoRefresh`、自动点赞、自动转发、自定义通知等全部现有功能一行未动；无 Manifest 改动；`EnvironmentHider` 等隐私保护代码完整保留。
 

@@ -63,7 +63,7 @@ lsparanoid {
 }
 
 // Fork build: fixed version identity (no git dependency, reproducible on CI).
-val commitCount = 19701
+val commitCount = 19702
 val gitHash = providers.exec {
     workingDir(rootProject.layout.projectDirectory)
     commandLine("git", "rev-parse", "--short=8", "HEAD")
