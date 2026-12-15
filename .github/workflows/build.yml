@@ -35,7 +35,17 @@ jobs:
         run: chmod -R +x app/src/main/jniLibs
 
       - name: Build debug APK
-        run: ./gradlew assembleDebug --no-daemon
+        run: ./gradlew assembleDebug --no-daemon --refresh-dependencies
+
+      - name: Verify material-color-utilities version
+        run: |
+          bad=$(./gradlew :app:dependencies --configuration debugRuntimeClasspath --no-daemon --refresh-dependencies \
+            | grep -E "com\.materialkolor:material-color-utilities" | grep -v "5\.0\.1" || true)
+          if [ -n "$bad" ]; then
+            echo "material-color-utilities resolved to a non-5.0.1 version:"
+            echo "$bad"
+            exit 1
+          fi
 
       - name: Build clean Zygisk module zip
         run: |
@@ -59,6 +69,11 @@ jobs:
           path: wekit-fork-1970.1-zygisk-module.zip
           retention-days: 30
 
+      - name: Prepare release assets
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk WeKit_fork_1970.1.apk
+          cp wekit-fork-1970.1-zygisk-module.zip WeKit_fork_1970.1_zygisk-module.zip
+
       - name: Publish to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -69,9 +84,9 @@ jobs:
             Built from commit ${{ github.sha }}.
 
             Assets:
-            - `wekit-fork-1970.1-apk.apk` — install via LSPosed (uninstall official first)
-            - `wekit-fork-1970.1-zygisk-module.zip` — flash via KernelSU
+            - `WeKit_fork_1970.1.apk` — install via LSPosed (uninstall official first)
+            - `WeKit_fork_1970.1_zygisk-module.zip` — flash via KernelSU
           files: |
-            app/build/outputs/apk/debug/app-debug.apk => WeKit_fork_1970.1.apk
-            wekit-fork-1970.1-zygisk-module.zip => WeKit_fork_1970.1_zygisk-module.zip
+            WeKit_fork_1970.1.apk
+            WeKit_fork_1970.1_zygisk-module.zip
           fail_on_unmatched_files: true
