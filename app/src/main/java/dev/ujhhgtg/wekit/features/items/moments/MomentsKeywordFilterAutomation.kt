@@ -10,6 +10,7 @@ import dev.ujhhgtg.wekit.features.automation.AutomationScopeType
 import dev.ujhhgtg.wekit.features.automation.AutomationSection
 import dev.ujhhgtg.wekit.features.automation.AutomationSpec
 import dev.ujhhgtg.wekit.features.automation.AutomationToggleRule
+import dev.ujhhgtg.wekit.features.automation.localizedAutomationString
 import dev.ujhhgtg.wekit.ui.automation.keywordEditor
 import dev.ujhhgtg.wekit.ui.automation.toggleEditor
 
@@ -44,7 +45,7 @@ object MomentsKeywordFilterAutomation : AutomationSpec("MOMENT_KEYWORD_FILTER") 
 
     override fun validate(rules: AutomationRules, keyIds: Set<String>?): String? {
         if (keyIds == null || keyword.id in keyIds) {
-            return rules[keyword].validationError(dev.ujhhgtg.wekit.R.string.moments_keyword_filter_keyword)
+            return rules[keyword].validationError(localizedAutomationString(dev.ujhhgtg.wekit.R.string.moments_keyword_filter_keyword))
         }
         return null
     }

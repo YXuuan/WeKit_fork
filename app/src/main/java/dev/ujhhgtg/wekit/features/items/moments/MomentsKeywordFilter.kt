@@ -10,7 +10,9 @@ import com.tencent.mm.plugin.sns.ui.improve.ImproveSnsTimelineUI
 import com.tencent.mm.view.recyclerview.WxRecyclerView
 import dev.ujhhgtg.reflekt.reflekt
 import dev.ujhhgtg.reflekt.utils.isSubclassOf
+import androidx.activity.ComponentActivity
 import dev.ujhhgtg.wekit.R
+import dev.ujhhgtg.wekit.activity.automation.AutomationSettingsActivity
 import dev.ujhhgtg.wekit.features.api.core.WeApi
 import dev.ujhhgtg.wekit.features.api.ui.WeMomentsApi
 import dev.ujhhgtg.wekit.features.api.ui.WeMomentsApi.classImproveInteractionLayout
@@ -89,7 +91,7 @@ object MomentsKeywordFilter : ClickableFeature() {
         val rescan = object : Runnable {
             override fun run() {
                 if (root.windowToken == null) return
-                runCatching { root.findViewWhich { it is WxRecyclerView }?.let(::scanVisibleItems) }
+                runCatching { root.findViewWhich { it is WxRecyclerView }?.let { scanVisibleItems(it) } }
                     .onFailure { WeLogger.w(TAG, "periodic rescan failed", it) }
                 handler.postDelayed(this, RESCAN_INTERVAL_MS)
             }
@@ -156,11 +158,13 @@ object MomentsKeywordFilter : ClickableFeature() {
             ?.get()
     }
 
-    private companion object {
-        /** Delay after the last scroll callback before the settling scan runs. */
-        const val SCAN_SETTLE_MS = 250L
+    /** Delay after the last scroll callback before the settling scan runs. */
+    private const val SCAN_SETTLE_MS = 250L
 
-        /** Periodic rescan cadence while the timeline is attached. */
-        const val RESCAN_INTERVAL_MS = 1_000L
+    /** Periodic rescan cadence while the timeline is attached. */
+    private const val RESCAN_INTERVAL_MS = 1_000L
+
+    override fun onClick(context: ComponentActivity) {
+        AutomationSettingsActivity.start(context, MomentsKeywordFilterAutomation)
     }
 }
