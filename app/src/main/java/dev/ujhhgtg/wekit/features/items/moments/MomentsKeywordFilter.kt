@@ -1,6 +1,7 @@
 package dev.ujhhgtg.wekit.features.items.moments
 
 import androidx.activity.ComponentActivity
+import dev.ujhhgtg.wekit.BuildConfig
 import dev.ujhhgtg.wekit.R
 import dev.ujhhgtg.wekit.activity.automation.AutomationSettingsActivity
 import dev.ujhhgtg.wekit.features.api.core.WeDatabaseListenerApi
@@ -37,7 +38,8 @@ object MomentsKeywordFilter : ClickableFeature(), WeDatabaseListenerApi.IQueryLi
     private const val FILTER_MARKER = "/*wekit_moments_keyword*/"
     private const val TAG = "MomentsKeywordFilter"
 
-    private val profileQueryRegex = Regex("""SnsInfo\.userName\s*=""", RegexOption.IGNORE_CASE)
+    private val profileQueryRegex = Regex("""\bWHERE\s+SnsInfo\.userName\s*=""", RegexOption.IGNORE_CASE)
+    private val rawMarkerRegex = Regex("""\(\s*sourceType\s*&\s*2\s*!=\s*0\s*\)""")
 
     @Volatile
     private var cachedSnapshot: AutomationSnapshot? = null
@@ -62,16 +64,25 @@ object MomentsKeywordFilter : ClickableFeature(), WeDatabaseListenerApi.IQueryLi
     override fun onQuery(sql: String): String? {
         if (sql.contains(FILTER_MARKER)) return null
         if (!sql.contains("from SnsInfo", ignoreCase = true)) return null
-        if (profileQueryRegex.containsMatchIn(sql)) return null
+
+        val isProfile = profileQueryRegex.containsMatchIn(sql)
+        val rawMatch = rawMarkerRegex.find(sql)
+        val enhanced = sql.contains(FEED_MARKER_ENHANCED)
+        if (BuildConfig.DEBUG) {
+            WeLogger.d(TAG, "snsQuery len=${sql.length} profile=$isProfile raw=${rawMatch != null} enhanced=$enhanced head=${sql.take(300)}")
+        }
+        if (isProfile) return null
 
         val condition = conditionFor(MomentsKeywordFilterAutomation.store.snapshot()) ?: return null
-        val marker = when {
-            sql.contains(FEED_MARKER_RAW) -> FEED_MARKER_RAW
-            sql.contains(FEED_MARKER_ENHANCED) -> FEED_MARKER_ENHANCED
+        val rewritten = when {
+            rawMatch != null ->
+                sql.replaceRange(rawMatch.range, rawMatch.value + " AND $FILTER_MARKER $condition")
+            enhanced ->
+                sql.replaceFirst(FEED_MARKER_ENHANCED, "$FEED_MARKER_ENHANCED AND $FILTER_MARKER $condition")
             else -> return null
         }
-        val rewritten = sql.replaceFirst(marker, "$marker AND $FILTER_MARKER $condition")
-        return if (rewritten == sql) null else rewritten
+        if (BuildConfig.DEBUG) WeLogger.i(TAG, "rewrote moments query marker=${if (rawMatch != null) "raw" else "enhanced"}")
+        return rewritten
     }
 
     private fun conditionFor(snapshot: AutomationSnapshot): String? {
@@ -79,7 +90,10 @@ object MomentsKeywordFilter : ClickableFeature(), WeDatabaseListenerApi.IQueryLi
         val condition = buildCondition(snapshot)
         cachedSnapshot = snapshot
         cachedCondition = condition
-        if (condition != null) WeLogger.i(TAG, "moments feed keyword filter active")
+        if (condition != null) {
+            WeLogger.i(TAG, "moments feed keyword filter active")
+            if (BuildConfig.DEBUG) WeLogger.d(TAG, "condition=${condition.take(600)}")
+        }
         return condition
     }
 
