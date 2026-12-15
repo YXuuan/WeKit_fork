@@ -1,6 +1,8 @@
 package dev.ujhhgtg.wekit.features.items.moments
 
 import androidx.activity.ComponentActivity
+import dev.ujhhgtg.reflekt.reflekt
+import dev.ujhhgtg.reflekt.utils.toClass
 import dev.ujhhgtg.wekit.BuildConfig
 import dev.ujhhgtg.wekit.R
 import dev.ujhhgtg.wekit.activity.automation.AutomationSettingsActivity
@@ -18,13 +20,15 @@ import java.io.ByteArrayOutputStream
 /**
  * 朋友圈关键词屏蔽: 在主信息流 SQL 层剔除命中关键词的 SnsInfo 行.
  *
- * 复用 WeDatabaseListenerApi.IQueryListener (EnhanceQuery / HideContacts 已使用同一查询改写点),
- * 不新增微信 hook. 命中行从查询结果中消失, 列表中没有占位项, 因此不会出现 View.GONE 留下的大块
- * 空白, 也不需要滚动/定时重扫, 无额外布局或闪烁开销.
+ * 经典时间线的查询经 WeDatabaseListenerApi.IQueryListener 改写; 新 Improve 时间线
+ * (ImproveSnsTimelineUI) 通过 SQL builder `SelectSql` 读取自己的 SnsInfo 表, 所以在
+ * `SqlObj.toSql()` 返回值上改写 (类名直钩, 不新增 DexKit resolver). 命中行从查询结果中消失,
+ * 列表中没有占位项, 因此没有空白, 也不需要滚动/定时重扫或视图隐藏.
  *
- * 只改写主信息流查询 (以 `(sourceType & 2 != 0 )` 标记或 EnhanceQuery 改写后的 `(1=1)` 标记识别);
- * 个人主页查询带 `SnsInfo.userName=` 条件的会被跳过, 符合「进入单个人的朋友圈除外」.
- * 规则按作者解析: GLOBAL 规则作用于所有未单独覆盖的作者, CONTACT 规则覆盖对应作者.
+ * 只改写主信息流查询 (以 `(sourceType & 2 != 0 )` / `(SnsInfo.sourceType & 2) <> 0` 或
+ * EnhanceQuery 改写后的 `(1=1)` 标记识别); 个人主页查询带 `SnsInfo.userName=` 条件的会被跳过,
+ * 符合「进入单个人的朋友圈除外」. 规则按作者解析: GLOBAL 规则作用于所有未单独覆盖的作者,
+ * CONTACT 规则覆盖对应作者.
  */
 object MomentsKeywordFilter : ClickableFeature(), WeDatabaseListenerApi.IQueryListener {
 
@@ -33,13 +37,19 @@ object MomentsKeywordFilter : ClickableFeature(), WeDatabaseListenerApi.IQueryLi
     override val categoryIds = listOf(FeatureCategoryIds.MOMENTS)
     override val descriptionRes = R.string.feature_moments_keyword_filter_description
 
-    private const val FEED_MARKER_RAW = "(sourceType & 2 != 0 )"
     private const val FEED_MARKER_ENHANCED = "(1=1)"
     private const val FILTER_MARKER = "/*wekit_moments_keyword*/"
     private const val TAG = "MomentsKeywordFilter"
 
-    private val profileQueryRegex = Regex("""\bWHERE\s+SnsInfo\.userName\s*=""", RegexOption.IGNORE_CASE)
-    private val rawMarkerRegex = Regex("""\(\s*sourceType\s*&\s*2\s*!=\s*0\s*\)""")
+    /** Classic SnsInfo query and the SQL-builder (Improve timeline) form. */
+    private val sourceTypeMarkerRegex = Regex(
+        """\(\s*(?:\w+\.)?sourceType\s*&\s*2\s*\)\s*(?:!=|<>)\s*0|\(\s*(?:\w+\.)?sourceType\s*&\s*2\s*(?:!=|<>)\s*0\s*\)""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val profileQueryRegex = Regex("""SnsInfo\.userName\s*=""", RegexOption.IGNORE_CASE)
+
+    @Volatile
+    private var sqlObjHookInstalled = false
 
     @Volatile
     private var cachedSnapshot: AutomationSnapshot? = null
@@ -51,6 +61,7 @@ object MomentsKeywordFilter : ClickableFeature(), WeDatabaseListenerApi.IQueryLi
         // Warm the snapshot cache so the query hook does not hit the database while WeChat runs a query.
         MomentsKeywordFilterAutomation.store.snapshot()
         WeDatabaseListenerApi.addListener(this)
+        installSqlObjHook()
     }
 
     override fun onDisable() {
@@ -61,27 +72,51 @@ object MomentsKeywordFilter : ClickableFeature(), WeDatabaseListenerApi.IQueryLi
         AutomationSettingsActivity.start(context, MomentsKeywordFilterAutomation)
     }
 
-    override fun onQuery(sql: String): String? {
+    /**
+     * The Improve timeline (ImproveSnsTimelineUI) reads its own SnsInfo table via WeChat's SQL
+     * builder (`com.tencent.mm.sdk.storage.sql.SelectSql`) instead of the classic compat rawQuery,
+     * so the IQueryListener above never sees it. `SelectSql` inherits `toSql()` from `SqlObj` and
+     * `executeRawQuery` calls `toSql()` right before `rawQuery`, so rewriting its return value is
+     * the data-level chokepoint for that list (same effect as RemoveMomentsAds removing ad items
+     * before rendering, without any view hiding or re-scan).
+     */
+    private fun installSqlObjHook() {
+        if (sqlObjHookInstalled) return
+        sqlObjHookInstalled = true
+        runCatching {
+            "com.tencent.mm.sdk.storage.sql.SqlObj".toClass()
+                .reflekt()
+                .firstMethod("toSql")
+                .hookAfter {
+                    val sql = result as? String ?: return@hookAfter
+                    rewriteSql(sql)?.let { result = it }
+                }
+        }.onFailure { WeLogger.w(TAG, "failed to hook SqlObj.toSql for improve timeline", it) }
+    }
+
+    override fun onQuery(sql: String): String? = rewriteSql(sql)
+
+    private fun rewriteSql(sql: String): String? {
         if (sql.contains(FILTER_MARKER)) return null
         if (!sql.contains("from SnsInfo", ignoreCase = true)) return null
 
         val isProfile = profileQueryRegex.containsMatchIn(sql)
-        val rawMatch = rawMarkerRegex.find(sql)
+        val markerMatch = sourceTypeMarkerRegex.find(sql)
         val enhanced = sql.contains(FEED_MARKER_ENHANCED)
         if (BuildConfig.DEBUG) {
-            WeLogger.d(TAG, "snsQuery len=${sql.length} profile=$isProfile raw=${rawMatch != null} enhanced=$enhanced head=${sql.take(300)}")
+            WeLogger.d(TAG, "snsQuery len=${sql.length} profile=$isProfile marker=${markerMatch?.value} enhanced=$enhanced head=${sql.take(300)}")
         }
         if (isProfile) return null
 
         val condition = conditionFor(MomentsKeywordFilterAutomation.store.snapshot()) ?: return null
         val rewritten = when {
-            rawMatch != null ->
-                sql.replaceRange(rawMatch.range, rawMatch.value + " AND $FILTER_MARKER $condition")
+            markerMatch != null ->
+                sql.replaceRange(markerMatch.range, markerMatch.value + " AND $FILTER_MARKER $condition")
             enhanced ->
                 sql.replaceFirst(FEED_MARKER_ENHANCED, "$FEED_MARKER_ENHANCED AND $FILTER_MARKER $condition")
             else -> return null
         }
-        if (BuildConfig.DEBUG) WeLogger.i(TAG, "rewrote moments query marker=${if (rawMatch != null) "raw" else "enhanced"}")
+        if (BuildConfig.DEBUG) WeLogger.i(TAG, "rewrote moments query marker=${markerMatch?.value ?: "enhanced"}")
         return rewritten
     }
 
