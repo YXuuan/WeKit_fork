@@ -35,7 +35,7 @@
 ## 构建
 
 CI（推荐）：push 到 `main` 分支自动触发 `.github/workflows/build.yml`，产物：
-- GitHub Release [`1970.1`](https://github.com/YXuuan/WeKit_fork/releases/tag/1970.1)：APK（LSPosed 用）+ 模块 ZIP（KernelSU 用）
+- GitHub Release [`1970.1`](https://github.com/YXuuan/WeKit_fork/releases/tag/1970.1)：`WeKit_fork_1970.1.apk`（LSPosed 用）+ `WeKit_fork_1970.1_zygisk-module.zip`（KernelSU 用）
 - Actions Artifacts 亦有同样两个产物（保留 30 天）
 
 本地：`JDK 21 + Android SDK（platform-37.2/build-tools）` 后 `./gradlew assembleDebug`。

@@ -72,6 +72,6 @@ jobs:
             - `wekit-fork-1970.1-apk.apk` — install via LSPosed (uninstall official first)
             - `wekit-fork-1970.1-zygisk-module.zip` — flash via KernelSU
           files: |
-            app/build/outputs/apk/debug/app-debug.apk
-            wekit-fork-1970.1-zygisk-module.zip
+            app/build/outputs/apk/debug/app-debug.apk => WeKit_fork_1970.1.apk
+            wekit-fork-1970.1-zygisk-module.zip => WeKit_fork_1970.1_zygisk-module.zip
           fail_on_unmatched_files: true
