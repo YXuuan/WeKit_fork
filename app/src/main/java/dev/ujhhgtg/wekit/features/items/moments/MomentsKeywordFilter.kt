@@ -115,7 +115,11 @@ object MomentsKeywordFilter : ClickableFeature() {
     private fun filterItems(list: ViewGroup) {
         val self = WeApi.selfWxId
         val kwRuleDef = MomentsKeywordFilterAutomation.keyword
-        if (!kwRuleDef.enabled) return
+        // Resolve GLOBAL scope rules to check if filter is effectively enabled.
+        // NOTE: .enabled is on AutomationKeywordRule (value type), not on AutomationRuleKey (key def).
+        val globalResolved = MomentsKeywordFilterAutomation.store.resolve(null)
+        val globalEffectiveRule = globalResolved[kwRuleDef] ?: kwRuleDef.default
+        if (!globalEffectiveRule.enabled) return
 
         var lastShownIndex = -1
         for (index in 0 until list.childCount) {
