@@ -38,8 +38,7 @@ CI（推荐）：push 到 `main` 分支自动触发 `.github/workflows/build.yml
 
 | 文件 | 说明 |
 |---|---|
-| `WeKit_fork_git+<sha>.apk` | release 构建（正常日志），LSPosed 安装或改名 `.zip` 用 KernelSU 刷入 |
-| `WeKit_fork_git+<sha>.zip` | 同上 APK 的 `.zip` 副本（KernelSU 直接刷入） |
+| `WeKit_fork_git+<sha>.apk` | release 构建（正常日志），LSPosed 安装；将 APK 改名为 `.zip` 后缀可用 KernelSU 刷入 |
 | `WeKit_fork_git+<sha>_debug.apk` | debug 构建（含 `BuildConfig.DEBUG` 详细日志），排查问题时用 |
 
 本地：`JDK 21 + Android SDK（platform-37.2/build-tools）` 后 `./gradlew assembleRelease` 或 `./gradlew assembleDebug`。

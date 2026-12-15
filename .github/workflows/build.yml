@@ -59,8 +59,6 @@ jobs:
           SHORT_SHA=$(git rev-parse --short=8 HEAD)
           cp app/build/outputs/apk/release/app-release.apk "WeKit_fork_git+${SHORT_SHA}.apk"
           cp app/build/outputs/apk/debug/app-debug.apk "WeKit_fork_git+${SHORT_SHA}_debug.apk"
-          # KernelSU/Zygisk: rename APK as .zip (original approach)
-          cp "WeKit_fork_git+${SHORT_SHA}.apk" "WeKit_fork_git+${SHORT_SHA}.zip"
           echo "Assets ready:"
           ls -la WeKit_fork_git+*
 
@@ -74,7 +72,6 @@ jobs:
           tok = os.environ["GH_TOKEN"]
           sha = subprocess.check_output(["git", "rev-parse", "--short=8", "HEAD"]).decode().strip()
           keep = {"WeKit_fork_git+%s.apk" % sha,
-                  "WeKit_fork_git+%s.zip" % sha,
                   "WeKit_fork_git+%s_debug.apk" % sha}
           req = urllib.request.Request(
               "https://api.github.com/repos/%s/releases/tags/1970.1" % repo,
@@ -101,9 +98,8 @@ jobs:
             Built from commit ${{ github.sha }}.
 
             Assets:
-            - `WeKit_fork_git+<sha>.apk` — release build (normal logs), install via LSPosed or rename to .zip for KernelSU
+            - `WeKit_fork_git+<sha>.apk` — release build (normal logs), install via LSPosed (rename to .zip for KernelSU)
             - `WeKit_fork_git+<sha>_debug.apk` — debug build (detailed debug logs), for troubleshooting
           files: |
             WeKit_fork_git+*.apk
-            WeKit_fork_git+*.zip
           fail_on_unmatched_files: true
