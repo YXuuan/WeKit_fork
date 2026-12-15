@@ -35,6 +35,7 @@ import dev.ujhhgtg.wekit.ui.content.AlertDialogContent
 import dev.ujhhgtg.wekit.ui.content.TextButton
 import dev.ujhhgtg.wekit.ui.content.m3.BaseSupportingWidget
 import dev.ujhhgtg.wekit.ui.utils.showComposeDialog
+import dev.ujhhgtg.wekit.BuildConfig
 import dev.ujhhgtg.wekit.utils.WeLogger
 import dev.ujhhgtg.wekit.utils.android.showToast
 import kotlinx.coroutines.CancellationException
@@ -210,6 +211,7 @@ object AutoRefresh : ClickableFeature(), IResolveDex {
                 true -> {
                     if (WeApi.selfWxId != request.account) return
                     WeLogger.d(TAG, "timeline response processed; notifying refresh listeners")
+                    if (BuildConfig.DEBUG) WeLogger.d(TAG, "refresh listeners: ${refreshListeners.map { it.javaClass.name }}")
                     refreshListeners.forEach { listener ->
                         currentCoroutineContext().ensureActive()
                         try {

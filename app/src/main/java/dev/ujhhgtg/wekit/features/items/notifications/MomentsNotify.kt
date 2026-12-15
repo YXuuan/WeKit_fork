@@ -21,6 +21,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.getSystemService
+import dev.ujhhgtg.wekit.BuildConfig
 import dev.ujhhgtg.wekit.R
 import dev.ujhhgtg.wekit.features.api.core.WeApi
 import dev.ujhhgtg.wekit.features.api.core.WeDatabaseApi
@@ -78,12 +79,25 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener {
 
     override fun onRefresh() {
         val friends = KvStore.getStringSetOrDef(FRIENDS_KEY, emptySet())
-        if (friends.isEmpty()) return
-        if (!AutoRefresh.isEnabled) return
+        if (friends.isEmpty()) {
+            if (BuildConfig.DEBUG) WeLogger.d(TAG, "onRefresh skipped: no friends selected")
+            return
+        }
+        if (!AutoRefresh.isEnabled) {
+            if (BuildConfig.DEBUG) WeLogger.d(TAG, "onRefresh skipped: AutoRefresh disabled")
+            return
+        }
         val account = WeApi.selfWxId
-        if (account.isEmpty()) return
+        if (account.isEmpty()) {
+            if (BuildConfig.DEBUG) WeLogger.d(TAG, "onRefresh skipped: self wxid empty")
+            return
+        }
         val watermark = KvStore.getLongOrDef(WATERMARK_KEY_PREFIX + account, 0L)
-        if (watermark <= 0L) return
+        if (watermark <= 0L) {
+            if (BuildConfig.DEBUG) WeLogger.d(TAG, "onRefresh skipped: watermark not initialized ($watermark)")
+            return
+        }
+        if (BuildConfig.DEBUG) WeLogger.i(TAG, "onRefresh: friends=${friends.joinToString()}, watermark=${watermark}s")
         thread(name = "MomentsNotifyScan") {
             runCatching { scanAndNotify(friends, watermark, account) }
                 .onFailure { WeLogger.w(TAG, "moments notify scan failed", it) }
@@ -127,6 +141,7 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener {
                 if (owner !in friends) continue
                 if (!recordNotified(snsId.toString(), owner, createTime)) continue
                 owners.add(owner)
+                if (BuildConfig.DEBUG) WeLogger.d(TAG, "matched row: snsId=$snsId, owner=$owner, createTime=$createTime")
             }
         }
         // Per-cycle semantics: only compare what appeared after the previous refresh.
@@ -170,13 +185,21 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener {
                     setSound(null, null)
                 },
             )
+            if (BuildConfig.DEBUG) WeLogger.i(TAG, "channel created: id=$CHANNEL_ID, name=${context.getString(R.string.feature_moments_notify_name)}")
         }
-        val names = owners.map { WeDatabaseApi.getDisplayName(it) }.toSet()
-        val body = if (names.size == 1) {
-            context.getString(R.string.moments_notify_body_single, names.first())
+        val names = owners.map { WeDatabaseApi.getDisplayName(it) }
+        if (BuildConfig.DEBUG) {
+            names.forEachIndexed { index, name ->
+                WeLogger.d(TAG, "owner[$index]=${owners.elementAt(index)} -> displayName='$name'${if (name == owners.elementAt(index)) " (raw id kept: rcontact lookup failed or empty)" else ""}")
+            }
+        }
+        val displayNames = names.toSet()
+        val body = if (displayNames.size == 1) {
+            context.getString(R.string.moments_notify_body_single, displayNames.first())
         } else {
-            context.getString(R.string.moments_notify_body_multi, names.joinToString("、"))
+            context.getString(R.string.moments_notify_body_multi, displayNames.joinToString("、"))
         }
+        if (BuildConfig.DEBUG) WeLogger.i(TAG, "publishing notification: title='${context.getString(R.string.feature_moments_notify_name)}', body='$body', owners=${owners.joinToString()}")
         val builder = Notification.Builder(context, CHANNEL_ID)
             .setSmallIcon(context.applicationInfo.icon.takeIf { it != 0 } ?: android.R.drawable.stat_notify_chat)
             .setContentTitle(context.getString(R.string.feature_moments_notify_name))

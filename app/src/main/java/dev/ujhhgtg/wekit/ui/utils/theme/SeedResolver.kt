@@ -9,7 +9,9 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import com.materialkolor.dynamicColorScheme
+import dev.ujhhgtg.wekit.BuildConfig
 import dev.ujhhgtg.wekit.ui.utils.theme.SeedResolver.customSeed
+import dev.ujhhgtg.wekit.utils.WeLogger
 
 /**
  * Single source of truth for turning [ThemeSettings] into a concrete accent seed and the derived
@@ -35,10 +37,28 @@ object SeedResolver {
         else ThemeSettings.seedColor
 
     /** Material 3 [ColorScheme] generated from [seed] with the current palette style + spec. */
-    fun materialScheme(seed: Int, dark: Boolean): ColorScheme = dynamicColorScheme(
-        seedColor = Color(seed),
-        isDark = dark,
-        style = ThemeSettings.paletteStyle.materialKolor,
-        specVersion = ThemeSettings.effectiveColorSpec.materialKolor,
-    )
+    fun materialScheme(seed: Int, dark: Boolean): ColorScheme {
+        if (BuildConfig.DEBUG) {
+            val loader = SeedResolver::class.java.classLoader
+            val probe = listOf(
+                "com.materialkolor.scheme.DynamicScheme",
+                "com.materialkolor.scheme.DynamicScheme\$Platform",
+            ).map { name ->
+                val resolved = try {
+                    Class.forName(name, false, loader)
+                    "OK"
+                } catch (e: Throwable) {
+                    "FAIL ${e.javaClass.simpleName}: ${e.message}"
+                }
+                "$name -> $resolved"
+            }
+            WeLogger.i("SeedResolver", "materialkolor probe loader=$loader: $probe")
+        }
+        return dynamicColorScheme(
+            seedColor = Color(seed),
+            isDark = dark,
+            style = ThemeSettings.paletteStyle.materialKolor,
+            specVersion = ThemeSettings.effectiveColorSpec.materialKolor,
+        )
+    }
 }
