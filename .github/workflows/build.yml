@@ -57,8 +57,10 @@ jobs:
       - name: Prepare release assets
         run: |
           SHORT_SHA=$(git rev-parse --short=8 HEAD)
-          cp app/build/outputs/apk/release/app-release.apk "WeKit_fork_git+${SHORT_SHA}.apk"
-          cp app/build/outputs/apk/debug/app-debug.apk "WeKit_fork_git+${SHORT_SHA}_debug.apk"
+          VERSION_CODE=$(grep -oP 'val commitCount = \K\d+' app/build.gradle.kts)
+          echo "VERSION=$VERSION_CODE" >> "$GITHUB_ENV"
+          cp app/build/outputs/apk/release/app-release.apk "WeKit_fork_git+${SHORT_SHA}_${VERSION_CODE}.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "WeKit_fork_git+${SHORT_SHA}_${VERSION_CODE}_debug.apk"
           echo "Assets ready:"
           ls -la WeKit_fork_git+*
 
@@ -73,11 +75,12 @@ jobs:
           sha = subprocess.check_output(["git", "rev-parse", "--short=8", "HEAD"]).decode().strip()
           version = subprocess.check_output(["grep", "-oP", r'val commitCount = \K\d+',
                                           "app/build.gradle.kts"]).decode().strip()
+          sha_short = subprocess.check_output(["git", "rev-parse", "--short=8", "HEAD"]).decode().strip()
           tag = "%d.%d" % (int(version) // 10, int(version) % 10)
           with open(os.environ["GITHUB_ENV"], "a") as f:
               f.write("TAG=%s\n" % tag)
-          keep = {"WeKit_fork_git+%s.apk" % sha,
-                  "WeKit_fork_git+%s_debug.apk" % sha}
+          keep = {"WeKit_fork_git+%s_${{ env.VERSION }}.apk" % sha_short,
+                  "WeKit_fork_git+%s_${{ env.VERSION }}_debug.apk" % (sha_short)}
           try:
               req = urllib.request.Request(
                   "https://api.github.com/repos/%s/releases/tags/%s" % (repo, tag),
@@ -121,8 +124,8 @@ jobs:
             Built from commit ${{ github.sha }}.
 
             Assets:
-            - `WeKit_fork_git+<sha>.apk` — release build (normal logs), install via LSPosed (rename to .zip for KernelSU)
-            - `WeKit_fork_git+<sha>_debug.apk` — debug build (detailed debug logs), for troubleshooting
+            - `WeKit_fork_git+<sha>_19702.apk` — release build (normal logs), install via LSPosed (rename to .zip for KernelSU)
+            - `WeKit_fork_git+<sha>_19702_debug.apk` — debug build (detailed debug logs), for troubleshooting
           files: |
-            WeKit_fork_git+*.apk
+            WeKit_fork_git+*_${{ env.VERSION }}.apk
           fail_on_unmatched_files: true

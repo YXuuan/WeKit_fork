@@ -24,7 +24,7 @@ object MomentsKeywordFilterAutomation : AutomationSpec("MOMENT_KEYWORD_FILTER") 
     val keyword = AutomationRuleKey("keyword", AutomationCodecs.keyword, AutomationKeywordRule(ignoreCase = true))
 
     override val keys = listOf(active, keyword)
-    override val scopeTypes = setOf(AutomationScopeType.GLOBAL)
+    override val scopeTypes = setOf(AutomationScopeType.GLOBAL, AutomationScopeType.CONTACT)
     override val titleRes = R.string.feature_moments_keyword_filter_name
     override val globalSummaryRes = R.string.moments_keyword_filter_global_summary
 

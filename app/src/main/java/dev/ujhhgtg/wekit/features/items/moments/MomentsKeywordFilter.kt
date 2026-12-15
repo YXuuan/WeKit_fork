@@ -27,13 +27,13 @@ import java.util.Collections
 import java.util.WeakHashMap
 
 /**
- * 朋友圈关键词屏蔽: hides Moments list items whose content matches the global keyword rule
+ * 朋友圈关键词屏蔽: hides Moments list items whose content matches the keyword rule
  * (设置页复用 屏蔽消息-文本关键词 的 UI：包含/精确/正则 + 忽略大小写 + 匹配测试).
  *
  * Zero new DexKit lookups: class-name hooks on ImproveSnsTimelineUI.onCreate (same pattern as
- * DisplayDetails / AutoMomentsBase). Only the friends timeline is filtered; the single-friend
- * page (SnsUserUI) is deliberately unhooked, per the feature contract. View-layer hiding with
- * settle + periodic rescans keeps recycled items hidden.
+ * DisplayDetails / AutoMomentsBase). Two-pass view-hiding prevents RecyclerView recycling gaps.
+ * Per-contact scope filtering resolved via store.resolve(talker) — GLOBAL rules apply universally,
+ * contact-scope rules apply when viewing that contact's moments or when matching authors appear.
  */
 object MomentsKeywordFilter : ClickableFeature() {
 
@@ -106,18 +106,42 @@ object MomentsKeywordFilter : ClickableFeature() {
             .onFailure { WeLogger.w(TAG, "failed to scan Moments items", it) }
     }
 
+    /**
+     * Two-pass hiding with per-author scope resolution and requestLayout().
+     * Pass 1: hide matching items using resolved rules (GLOBAL → CONTACT chain per author).
+     * Pass 2: hide all remaining children past last shown index.
+     * Then call requestLayout() so RecyclerView re-lays-out (fixes big blank from not refreshing layout after GONE changes).
+     */
     private fun filterItems(list: ViewGroup) {
         val self = WeApi.selfWxId
-        val rule = MomentsKeywordFilterAutomation.resolvedRules()[MomentsKeywordFilterAutomation.keyword]
-        if (!rule.enabled) return
+        val kwRuleDef = MomentsKeywordFilterAutomation.keyword
+        if (!kwRuleDef.enabled) return
+
+        var lastShownIndex = -1
         for (index in 0 until list.childCount) {
             val itemView = list.getChildAt(index) ?: continue
             val snsInfo = locateSnsInfo(itemView) ?: continue
-            if (WeMomentsApi.getOwnerWxId(snsInfo) == self) continue
+            val ownerWxId = WeMomentsApi.getOwnerWxId(snsInfo) ?: continue
             val content = WeMomentsApi.getContentText(snsInfo) ?: continue
-            val hidden = rule.matches(content)
+            if (ownerWxId == self) continue
+
+            // Per-author scope resolution: GLOBAL → CONTACT chain via store.resolve(authorWxId)
+            // This enables per-contact keyword rules (scopeTypes now includes CONTACT)
+            val resolvedRules = MomentsKeywordFilterAutomation.store.resolve(ownerWxId)
+            val effectiveRule = resolvedRules[kwRuleDef] ?: kwRuleDef.default
+            val hidden = effectiveRule.matches(content)
             itemView.visibility = if (hidden) View.GONE else View.VISIBLE
+            if (!hidden) lastShownIndex = index
         }
+
+        // Pass 2: hide ALL remaining children past the last visible one.
+        for (idx in (lastShownIndex + 1) until list.childCount) {
+            list.getChildAt(idx)?.visibility = View.GONE
+        }
+
+        // BUG FIX 1: requestLayout() REQUIRED after changing child visibility.
+        // Without it, RecyclerView doesn't know to re-layout and big blank appears.
+        list.requestLayout()
     }
 
     // ==================== SnsInfo location (copied from AutoMomentsBase) ====================
