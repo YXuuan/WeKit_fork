@@ -9,7 +9,7 @@
 | # | 文件 | 改动 |
 |---|---|---|
 | 1 | `features/items/notifications/MomentsNotify.kt`（新增） | **朋友圈通知**：「自动刷新」完成且 SnsInfo 落库后，检测指定好友（全屏多选、按 wxid 存储）的新朋友圈，合并为一条系统通知（独立渠道 `wekit_moments_notify`，点击打开微信朋友圈页）。**周期水位线**语义：每次刷新只比较上一次刷新之后新出现的圈，扫描窗口不随使用时间增长；首次开启不补历史；按 snsId 去重。复用 `AutoRefresh` 的公开刷新监听器，零新增 DexKit hook |
-| 2 | `features/items/moments/MomentsKeywordFilter.kt` + `MomentsKeywordFilterAutomation.kt`（新增） | **朋友圈关键词屏蔽**：朋友圈列表项正文命中关键词（包含/精确/正则，复用「屏蔽消息-文本关键词」的 UI 与匹配语义）则 View 层隐藏（GONE）；滚动停止 settle 扫描 + 附着期间每秒周期重扫，对抗 RecyclerView 回收复用；单好友页（`SnsUserUI`）不挂过滤；作者为自己不屏蔽；纯图片动态不匹配。class-name 直钩 `ImproveSnsTimelineUI.onCreate`（DisplayDetails/AutoMomentsBase 同款模式），零新增 DexKit 解析；规则存自动化框架（未来可按好友分层） |
+| 2 | `features/items/moments/MomentsKeywordFilter.kt` + `MomentsKeywordFilterAutomation.kt`（新增） | **朋友圈关键词屏蔽**：在主信息流 SQL 查询层过滤（复用 `WeDatabaseListenerApi.IQueryListener`，与「朋友圈查询增强」「隐藏联系人」同一查询改写点，零新增微信 hook）——命中关键词的 SnsInfo 行直接不返回，列表无占位项，因此没有 View.GONE 的大块空白，也没有滚动/定时重扫开销；包含/精确两种匹配模式（正则无法用纯 SQLite 谓词表达，UI 不提供）、忽略大小写；GLOBAL 规则作用于所有作者，CONTACT 规则按作者覆盖，单好友页查询（带 `SnsInfo.userName=` 条件）不改写，符合「进入单个人的朋友圈除外」；规则存自动化框架 |
 | 3 | `utils/AppUpdater.kt` | **移除更新检查网络通道**：`checkForUpdate()` 恒返回「已是最新」，`downloadAndInstall()` 空实现，删除 OkHttp/DownloadManager 下载代码。模块对作者分发基础设施零依赖 |
 | 4 | `ui/content/DexResolver.kt` | **禁用云端 Dex 解析**：Dex 解析对话框不再从作者 GitHub release 下载云端缓存，恒走设备本地解析（失败兜底逻辑一并移除） |
 | 5 | `res/values*/strings.xml`（三个语言目录） | 新增朋友圈通知相关 8 条字符串 + 朋友圈关键词屏蔽相关 10 条字符串 |

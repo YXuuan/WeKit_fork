@@ -128,4 +128,5 @@ jobs:
             - `WeKit_fork_git+<sha>_19702_debug.apk` — debug build (detailed debug logs), for troubleshooting
           files: |
             WeKit_fork_git+*_${{ env.VERSION }}.apk
+            WeKit_fork_git+*_${{ env.VERSION }}_debug.apk
           fail_on_unmatched_files: true

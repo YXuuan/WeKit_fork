@@ -1,198 +1,177 @@
 package dev.ujhhgtg.wekit.features.items.moments
 
-import android.app.Activity
-import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
-import android.view.View
-import android.view.ViewGroup
-import com.tencent.mm.plugin.sns.ui.improve.ImproveSnsTimelineUI
-import com.tencent.mm.view.recyclerview.WxRecyclerView
-import dev.ujhhgtg.reflekt.reflekt
-import dev.ujhhgtg.reflekt.utils.isSubclassOf
 import androidx.activity.ComponentActivity
 import dev.ujhhgtg.wekit.R
 import dev.ujhhgtg.wekit.activity.automation.AutomationSettingsActivity
-import dev.ujhhgtg.wekit.features.api.core.WeApi
-import dev.ujhhgtg.wekit.features.api.ui.WeMomentsApi
-import dev.ujhhgtg.wekit.features.api.ui.WeMomentsApi.classImproveInteractionLayout
-import dev.ujhhgtg.wekit.features.api.ui.WeMomentsApi.classImproveSnsInfo
-import dev.ujhhgtg.wekit.features.api.ui.WeMomentsApi.fieldInteractionSnsInfo
+import dev.ujhhgtg.wekit.features.api.core.WeDatabaseListenerApi
+import dev.ujhhgtg.wekit.features.automation.AutomationKeywordMode
+import dev.ujhhgtg.wekit.features.automation.AutomationKeywordRule
+import dev.ujhhgtg.wekit.features.automation.AutomationRules
+import dev.ujhhgtg.wekit.features.automation.AutomationScopeType
+import dev.ujhhgtg.wekit.features.automation.AutomationSnapshot
 import dev.ujhhgtg.wekit.features.core.ClickableFeature
 import dev.ujhhgtg.wekit.features.core.FeatureCategoryIds
-import dev.ujhhgtg.wekit.ui.utils.findViewWhich
-import dev.ujhhgtg.wekit.ui.utils.rootView
 import dev.ujhhgtg.wekit.utils.WeLogger
-import java.util.Collections
-import java.util.WeakHashMap
+import java.io.ByteArrayOutputStream
 
 /**
- * 朋友圈关键词屏蔽: hides Moments list items whose content matches the keyword rule
- * (设置页复用 屏蔽消息-文本关键词 的 UI：包含/精确/正则 + 忽略大小写 + 匹配测试).
+ * 朋友圈关键词屏蔽: 在主信息流 SQL 层剔除命中关键词的 SnsInfo 行.
  *
- * Zero new DexKit lookups: class-name hooks on ImproveSnsTimelineUI.onCreate (same pattern as
- * DisplayDetails / AutoMomentsBase). Two-pass view-hiding prevents RecyclerView recycling gaps.
- * Per-contact scope filtering resolved via store.resolve(talker) — GLOBAL rules apply universally,
- * contact-scope rules apply when viewing that contact's moments or when matching authors appear.
+ * 复用 WeDatabaseListenerApi.IQueryListener (EnhanceQuery / HideContacts 已使用同一查询改写点),
+ * 不新增微信 hook. 命中行从查询结果中消失, 列表中没有占位项, 因此不会出现 View.GONE 留下的大块
+ * 空白, 也不需要滚动/定时重扫, 无额外布局或闪烁开销.
+ *
+ * 只改写主信息流查询 (以 `(sourceType & 2 != 0 )` 标记或 EnhanceQuery 改写后的 `(1=1)` 标记识别);
+ * 个人主页查询带 `SnsInfo.userName=` 条件的会被跳过, 符合「进入单个人的朋友圈除外」.
+ * 规则按作者解析: GLOBAL 规则作用于所有未单独覆盖的作者, CONTACT 规则覆盖对应作者.
  */
-object MomentsKeywordFilter : ClickableFeature() {
+object MomentsKeywordFilter : ClickableFeature(), WeDatabaseListenerApi.IQueryListener {
 
     override val technicalId = "朋友圈关键词屏蔽"
     override val nameRes = R.string.feature_moments_keyword_filter_name
     override val categoryIds = listOf(FeatureCategoryIds.MOMENTS)
     override val descriptionRes = R.string.feature_moments_keyword_filter_description
 
+    private const val FEED_MARKER_RAW = "(sourceType & 2 != 0 )"
+    private const val FEED_MARKER_ENHANCED = "(1=1)"
+    private const val FILTER_MARKER = "/*wekit_moments_keyword*/"
     private const val TAG = "MomentsKeywordFilter"
 
-    /** Roots already carrying our scan/rescan wiring, so repeated attach attempts stay idempotent. */
-    private val attachedRoots: MutableSet<ViewGroup> = Collections.newSetFromMap(WeakHashMap())
+    private val profileQueryRegex = Regex("""SnsInfo\.userName\s*=""", RegexOption.IGNORE_CASE)
 
-    private val handler = Handler(Looper.getMainLooper())
+    @Volatile
+    private var cachedSnapshot: AutomationSnapshot? = null
+
+    @Volatile
+    private var cachedCondition: String? = null
 
     override fun onEnable() {
-        ImproveSnsTimelineUI::class.java.reflekt()
-            .firstMethod { name = "onCreate"; parameters(Bundle::class) }
-            .hookAfter { scheduleAttach(thisObject as Activity) }
+        // Warm the snapshot cache so the query hook does not hit the database while WeChat runs a query.
+        MomentsKeywordFilterAutomation.store.snapshot()
+        WeDatabaseListenerApi.addListener(this)
     }
 
-    private fun scheduleAttach(activity: Activity) {
-        val root = activity.rootView
-        intArrayOf(0, 200, 800, 2_000).forEach { delayMs ->
-            root.postDelayed({
-                runCatching { attachToTimelineList(root) }
-                    .onFailure { WeLogger.w(TAG, "failed to attach Moments keyword filter", it) }
-            }, delayMs.toLong())
-        }
+    override fun onDisable() {
+        WeDatabaseListenerApi.removeListener(this)
     }
-
-    private fun attachToTimelineList(root: ViewGroup) {
-        if (!MomentsKeywordFilter.isEnabled) return
-        val list = root.findViewWhich { it is WxRecyclerView } as? WxRecyclerView? ?: return
-        synchronized(attachedRoots) {
-            if (!attachedRoots.add(root)) return
-        }
-        runCatching {
-            root.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-                override fun onViewAttachedToWindow(v: View) = startPeriodicRescan(root)
-                override fun onViewDetachedFromWindow(v: View) = handler.removeCallbacksAndMessages(null)
-            })
-        }
-        val scan = Runnable { scanVisibleItems(list) }
-        list.viewTreeObserver.addOnScrollChangedListener {
-            list.removeCallbacks(scan)
-            list.postDelayed(scan, SCAN_SETTLE_MS)
-            scan.run()
-        }
-        scan.run()
-    }
-
-    /** Rescans on a cadence so RecyclerView recycling cannot resurrect a hidden item. */
-    private fun startPeriodicRescan(root: ViewGroup) {
-        val rescan = object : Runnable {
-            override fun run() {
-                if (root.windowToken == null) return
-                runCatching { root.findViewWhich { it is WxRecyclerView }?.let { scanVisibleItems(it as ViewGroup) } }
-                    .onFailure { WeLogger.w(TAG, "periodic rescan failed", it) }
-                handler.postDelayed(this, RESCAN_INTERVAL_MS)
-            }
-        }
-        handler.postDelayed(rescan, RESCAN_INTERVAL_MS)
-    }
-
-    /** Main-thread only: view listeners are not covered by the hook framework's safety net. */
-    private fun scanVisibleItems(list: ViewGroup) {
-        if (!MomentsKeywordFilter.isEnabled) return
-        runCatching { filterItems(list) }
-            .onFailure { WeLogger.w(TAG, "failed to scan Moments items", it) }
-    }
-
-    /**
-     * Two-pass hiding with per-author scope resolution and requestLayout().
-     * Pass 1: hide matching items using resolved rules (GLOBAL → CONTACT chain per author).
-     * Pass 2: hide all remaining children past last shown index.
-     * Then call requestLayout() so RecyclerView re-lays-out (fixes big blank from not refreshing layout after GONE changes).
-     */
-    private fun filterItems(list: ViewGroup) {
-        val self = WeApi.selfWxId
-        val kwRuleDef = MomentsKeywordFilterAutomation.keyword
-        // Resolve GLOBAL scope rules to check if filter is effectively enabled.
-        // NOTE: .enabled is on AutomationKeywordRule (value type), not on AutomationRuleKey (key def).
-        val globalResolved = MomentsKeywordFilterAutomation.store.resolve(null)
-        val globalEffectiveRule = globalResolved[kwRuleDef] ?: kwRuleDef.default
-        if (!globalEffectiveRule.enabled) return
-
-        var lastShownIndex = -1
-        for (index in 0 until list.childCount) {
-            val itemView = list.getChildAt(index) ?: continue
-            val snsInfo = locateSnsInfo(itemView) ?: continue
-            val ownerWxId = WeMomentsApi.getOwnerWxId(snsInfo) ?: continue
-            val content = WeMomentsApi.getContentText(snsInfo) ?: continue
-            if (ownerWxId == self) continue
-
-            // Per-author scope resolution: GLOBAL → CONTACT chain via store.resolve(authorWxId)
-            // This enables per-contact keyword rules (scopeTypes now includes CONTACT)
-            val resolvedRules = MomentsKeywordFilterAutomation.store.resolve(ownerWxId)
-            val effectiveRule = resolvedRules[kwRuleDef] ?: kwRuleDef.default
-            val hidden = effectiveRule.matches(content)
-            itemView.visibility = if (hidden) View.GONE else View.VISIBLE
-            if (!hidden) lastShownIndex = index
-        }
-
-        // Pass 2: hide ALL remaining children past the last visible one.
-        for (idx in (lastShownIndex + 1) until list.childCount) {
-            list.getChildAt(idx)?.visibility = View.GONE
-        }
-
-        // BUG FIX 1: requestLayout() REQUIRED after changing child visibility.
-        // Without it, RecyclerView doesn't know to re-layout and big blank appears.
-        list.requestLayout()
-    }
-
-    // ==================== SnsInfo location (copied from AutoMomentsBase) ====================
-
-    private fun locateSnsInfo(itemView: View): Any? {
-        extractImproveSnsInfo(itemView)?.let { return it }
-
-        val interactionView = itemView.findViewWhich {
-            classImproveInteractionLayout.clazz.isInstance(it)
-        } ?: return null
-
-        return extractImproveSnsInfo(interactionView)
-            ?: fieldInteractionSnsInfo.field.get(interactionView)
-    }
-
-    private fun extractImproveSnsInfo(receiver: Any): Any? {
-        if (classImproveSnsInfo.clazz.isInstance(receiver)) return receiver
-
-        receiver.reflekt()
-            .firstMethodOrNull { parameters(); superclass(); returnType { it isSubclassOf classImproveSnsInfo.clazz } }
-            ?.invoke()?.let { return it }
-
-        receiver.reflekt().firstMethodOrNull {
-            name = "getImproveListItem"
-            parameters()
-            superclass()
-        }?.invoke()?.let { listItem ->
-            listItem.reflekt()
-                .firstMethodOrNull { parameters(); superclass(); returnType { it isSubclassOf classImproveSnsInfo.clazz } }
-                ?.invoke()?.let { return it }
-            listItem.reflekt()
-                .firstFieldOrNull { superclass(); type { it isSubclassOf classImproveSnsInfo.clazz } }
-                ?.get()?.let { return it }
-        }
-
-        return receiver.reflekt()
-            .firstFieldOrNull { superclass(); type { it isSubclassOf classImproveSnsInfo.clazz } }
-            ?.get()
-    }
-
-    /** Delay after the last scroll callback before the settling scan runs. */
-    private const val SCAN_SETTLE_MS = 250L
-
-    /** Periodic rescan cadence while the timeline is attached. */
-    private const val RESCAN_INTERVAL_MS = 1_000L
 
     override fun onClick(context: ComponentActivity) {
         AutomationSettingsActivity.start(context, MomentsKeywordFilterAutomation)
     }
+
+    override fun onQuery(sql: String): String? {
+        if (sql.contains(FILTER_MARKER)) return null
+        if (!sql.contains("from SnsInfo", ignoreCase = true)) return null
+        if (profileQueryRegex.containsMatchIn(sql)) return null
+
+        val condition = conditionFor(MomentsKeywordFilterAutomation.store.snapshot()) ?: return null
+        val marker = when {
+            sql.contains(FEED_MARKER_RAW) -> FEED_MARKER_RAW
+            sql.contains(FEED_MARKER_ENHANCED) -> FEED_MARKER_ENHANCED
+            else -> return null
+        }
+        val rewritten = sql.replaceFirst(marker, "$marker AND $FILTER_MARKER $condition")
+        return if (rewritten == sql) null else rewritten
+    }
+
+    private fun conditionFor(snapshot: AutomationSnapshot): String? {
+        if (snapshot === cachedSnapshot) return cachedCondition
+        val condition = buildCondition(snapshot)
+        cachedSnapshot = snapshot
+        cachedCondition = condition
+        if (condition != null) WeLogger.i(TAG, "moments feed keyword filter active")
+        return condition
+    }
+
+    /**
+     * Builds `NOT ((author not overridden AND global match) OR (author = c1 AND c1 match) ...)`,
+     * mirroring `AutomationSnapshot.resolve(talker)`'s GLOBAL → CONTACT overlay semantics.
+     */
+    private fun buildCondition(snapshot: AutomationSnapshot): String? {
+        val contactScopes = snapshot.scopes.values.filter { it.scope.type == AutomationScopeType.CONTACT }
+        val globalHide = hideExpression(snapshot.resolve(null))
+        val parts = ArrayList<String>()
+        if (globalHide != null) {
+            if (contactScopes.isEmpty()) {
+                parts += "($globalHide)"
+            } else {
+                val overridden = contactScopes.joinToString(",") { sqlString(it.scope.scopeId) }
+                // Deliberately `NOT (userName IN (...))` rather than `userName NOT IN (...)`:
+                // HideContacts' feed rewrite bails out when it sees `SnsInfo.userName not in` in
+                // the query, and must still get its own chance to append its hidden-contact filter.
+                parts += "(NOT (SnsInfo.userName IN ($overridden)) AND ($globalHide))"
+            }
+        }
+        for (stored in contactScopes) {
+            val hide = hideExpression(snapshot.resolve(stored.scope.scopeId)) ?: continue
+            parts += "(SnsInfo.userName = ${sqlString(stored.scope.scopeId)} AND ($hide))"
+        }
+        if (parts.isEmpty()) return null
+        return "NOT (" + parts.joinToString(" OR ") + ")"
+    }
+
+    /** Active scope switch plus the keyword rule, both resolved for one author (or global). */
+    private fun hideExpression(rules: AutomationRules): String? {
+        if (!rules[MomentsKeywordFilterAutomation.active].enabled) return null
+        return keywordExpression(rules[MomentsKeywordFilterAutomation.keyword])
+    }
+
+    private fun keywordExpression(rule: AutomationKeywordRule): String? {
+        if (!rule.enabled) return null
+        val keywords = rule.strings.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (keywords.isEmpty()) return null
+        return when (rule.mode) {
+            AutomationKeywordMode.STRING_LIST ->
+                keywords.joinToString(" OR ", "(", ")") { containsSql(it, rule.ignoreCase) }
+            AutomationKeywordMode.EXACT ->
+                keywords.joinToString(" OR ", "(", ")") { exactSql(it, rule.ignoreCase) }
+            // Regex cannot be evaluated by SQLite without a host UDF; the editor does not offer it.
+            AutomationKeywordMode.REGEX -> null
+        }
+    }
+
+    private fun containsSql(keyword: String, ignoreCase: Boolean): String {
+        val bytes = keyword.toByteArray(Charsets.UTF_8)
+        return if (ignoreCase) {
+            "instr(lower(content), X'${hex(lowerAscii(bytes))}') > 0"
+        } else {
+            "instr(content, X'${hex(bytes)}') > 0"
+        }
+    }
+
+    /**
+     * Exact match on `TimeLineObject.contentDesc` (protobuf field 5, string). The blob always
+     * contains tag 0x2A + varint length + UTF-8 text for that field, which identifies an exact value
+     * without decoding the protobuf in SQLite.
+     */
+    private fun exactSql(keyword: String, ignoreCase: Boolean): String {
+        val encoded = encodeProtoStringField(5, keyword.toByteArray(Charsets.UTF_8))
+        return if (ignoreCase) {
+            "instr(lower(content), X'${hex(lowerAscii(encoded))}') > 0"
+        } else {
+            "instr(content, X'${hex(encoded)}') > 0"
+        }
+    }
+
+    private fun encodeProtoStringField(fieldNumber: Int, value: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream()
+        out.write((fieldNumber shl 3) or 2)
+        var n = value.size
+        while (true) {
+            val b = n and 0x7F
+            n = n ushr 7
+            if (n != 0) out.write(b or 0x80) else { out.write(b); break }
+        }
+        out.write(value)
+        return out.toByteArray()
+    }
+
+    private fun lowerAscii(bytes: ByteArray): ByteArray = ByteArray(bytes.size) { i ->
+        val b = bytes[i].toInt() and 0xFF
+        if (b in 0x41..0x5A) (b + 0x20).toByte() else b.toByte()
+    }
+
+    private fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02X".format(it.toInt() and 0xFF) }
+
+    private fun sqlString(value: String): String = "'" + value.replace("'", "''") + "'"
 }
