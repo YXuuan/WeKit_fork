@@ -258,10 +258,10 @@ androidComponents {
             output.versionName.set(gitHash.map { "git+$it" })
         }
         variant.buildConfigFields!!.put("COMMIT_HASH", provider {
-            BuildConfigField("String", "\"$gitHash\"", null)
+            BuildConfigField("String", "\"${gitHash.get()}\"", null)
         })
         variant.buildConfigFields!!.put("COMMIT_TIMESTAMP", provider {
-            BuildConfigField("long", "${commitTimestamp}L", null)
+            BuildConfigField("long", "${commitTimestamp.get()}L", null)
         })
 
         val generateZygiskResources = tasks.register<GenerateZygiskResourcesTask>(
