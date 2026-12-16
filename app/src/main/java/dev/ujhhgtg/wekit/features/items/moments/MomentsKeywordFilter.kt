@@ -16,6 +16,7 @@ import dev.ujhhgtg.wekit.features.core.ClickableFeature
 import dev.ujhhgtg.wekit.features.core.FeatureCategoryIds
 import dev.ujhhgtg.wekit.utils.WeLogger
 import java.io.ByteArrayOutputStream
+import java.nio.charset.Charsets
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -96,35 +97,31 @@ object MomentsKeywordFilter : ClickableFeature(), WeDatabaseListenerApi.IQueryLi
         sqlObjHookInstalled = true
         
         // Retry hook installation with exponential backoff - class may not be loaded yet
-        val maxRetries = 5
-        var delayMs = 100L
-        runCatching {
-            "com.tencent.mm.sdk.storage.sql.SqlObj".toClass()
-                .reflekt()
-                .firstMethod("toSql")
-                .hookAfter {
-                    val sql = result as? String ?: return@hookAfter
-                    rewriteSql(sql)?.let { result = it }
-                }
-        }.onFailure { e ->
-            WeLogger.w(TAG, "failed to hook SqlObj.toSql for improve timeline, will retry: ${e.message}")
-            // Retry with exponential backoff
-            repeat(maxRetries) { attempt ->
+        val maxRetries = 8
+        var delayMs = 200L
+        var attempt = 0
+        while (attempt <= maxRetries) {
+            val success = runCatching {
+                "com.tencent.mm.sdk.storage.sql.SqlObj".toClass()
+                    .reflekt()
+                    .firstMethod("toSql")
+                    .hookAfter {
+                        val sql = result as? String ?: return@hookAfter
+                        rewriteSql(sql)?.let { result = it }
+                    }
+            }.isSuccess
+            if (success) {
+                WeLogger.i(TAG, "SqlObj.toSql hook installed successfully")
+                return
+            }
+            attempt++
+            if (attempt <= maxRetries) {
+                WeLogger.w(TAG, "SqlObj hook attempt $attempt failed, retrying in ${delayMs}ms...")
                 Thread.sleep(delayMs)
-                val success = runCatching {
-                    "com.tencent.mm.sdk.storage.sql.SqlObj".toClass()
-                        .reflekt()
-                        .firstMethod("toSql")
-                        .hookAfter {
-                            val sql = result as? String ?: return@hookAfter
-                            rewriteSql(sql)?.let { result = it }
-                        }
-                }.isSuccess
-                if (success) return
                 delayMs *= 2
             }
-            WeLogger.e(TAG, "failed to hook SqlObj.toSql after $maxRetries retries")
         }
+        WeLogger.e(TAG, "Failed to hook SqlObj.toSql after $maxRetries retries - improve timeline filtering disabled")
     }
 
     override fun onEnable() {
@@ -149,8 +146,12 @@ object MomentsKeywordFilter : ClickableFeature(), WeDatabaseListenerApi.IQueryLi
         if (!sql.contains("from SnsInfo", ignoreCase = true)) return null
 
         val isProfile = profileQueryRegex.containsMatchIn(sql)
+        if (isProfile) return null
+
         val markerMatch = sourceTypeMarkerRegex.find(sql)
         val enhanced = sql.contains(FEED_MARKER_ENHANCED)
+        
+        // Only log in DEBUG mode - avoid string concatenation in release
         if (BuildConfig.DEBUG) {
             WeLogger.d(TAG, "snsQuery len=${sql.length} profile=$isProfile marker=${markerMatch?.value} enhanced=$enhanced head=${sql.take(300)}")
         }
@@ -219,26 +220,38 @@ object MomentsKeywordFilter : ClickableFeature(), WeDatabaseListenerApi.IQueryLi
         if (keywords.isEmpty()) return null
         return when (rule.mode) {
             AutomationKeywordMode.STRING_LIST ->
-                keywords.joinToString(" OR ", "(", ")") { getCachedKeywordExpr(it, rule.ignoreCase) }
+                keywords.joinToString(" OR ", "(", ")") { getCachedKeywordExpr(it, rule.ignoreCase, rule.mode) }
             AutomationKeywordMode.EXACT ->
-                keywords.joinToString(" OR ", "(", ")") { getCachedKeywordExpr(it, rule.ignoreCase) }
+                keywords.joinToString(" OR ", "(", ")") { getCachedKeywordExpr(it, rule.ignoreCase, rule.mode) }
             // Regex cannot be evaluated by SQLite without a host UDF; the editor does not offer it.
             AutomationKeywordMode.REGEX -> null
         }
     }
 
-    private fun getCachedKeywordExpr(keyword: String, ignoreCase: Boolean): String {
-        val cacheKey = "$keyword:$ignoreCase"
+    private fun getCachedKeywordExpr(keyword: String, ignoreCase: Boolean, mode: AutomationKeywordMode): String {
+        val cacheKey = "$keyword:$ignoreCase:$mode"
         return keywordExprCache.getOrPut(cacheKey) {
             // Pre-compute the byte array and hex representation for this keyword
             val bytes = keyword.toByteArray(Charsets.UTF_8)
             val encoded = encodeProtoStringField(5, keyword.toByteArray(Charsets.UTF_8))
+            val lowerBytes = lowerAscii(bytes)
             
-            // Return the appropriate expression based on mode (handled in keywordExpression)
-            // We return both expressions concatenated with a separator, parse in keywordExpression
-            // Actually, simpler: we just return a placeholder and compute at call time
-            // but with cached byte arrays
-            containsSql(keyword, ignoreCase)
+            val containsExpr = "instr(lower(content), X'${hex(lowerBytes)}') > 0"
+            val exactExpr = "instr(lower(content), X'${hex(lowerAscii(encoded))}') > 0"
+            val rawContainsExpr = "instr(content, X'${hex(bytes)}') > 0"
+            val rawExactExpr = "instr(content, X'${hex(encoded)}') > 0"
+            
+            // Store all variants separated by |
+            "$containsExpr|$exactExpr|$rawContainsExpr|$rawExactExpr"
+        }
+    }
+
+    private fun getKeywordExpr(cached: String, mode: AutomationKeywordMode, ignoreCase: Boolean): String {
+        val parts = cached.split("|")
+        return when (mode) {
+            AutomationKeywordMode.STRING_LIST -> if (ignoreCase) parts[0] else parts[2]
+            AutomationKeywordMode.EXACT -> if (ignoreCase) parts[1] else parts[3]
+            else -> ""
         }
     }
 
