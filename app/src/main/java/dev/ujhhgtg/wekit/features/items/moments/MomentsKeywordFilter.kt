@@ -16,8 +16,6 @@ import dev.ujhhgtg.wekit.features.core.ClickableFeature
 import dev.ujhhgtg.wekit.features.core.FeatureCategoryIds
 import dev.ujhhgtg.wekit.utils.WeLogger
 import java.io.ByteArrayOutputStream
-import java.nio.charset.Charsets
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 朋友圈关键词屏蔽: 在主信息流 SQL 层剔除命中关键词的 SnsInfo 行.
@@ -59,16 +57,6 @@ object MomentsKeywordFilter : ClickableFeature(), WeDatabaseListenerApi.IQueryLi
     @Volatile
     private var cachedCondition: String? = null
 
-    /** Cache for pre-built keyword expressions to avoid repeated string building. */
-    private val keywordExprCache = ConcurrentHashMap<String, String>()
-
-    /** Pre-compiled regex for sourceType markers (both classic and Improve timeline). */
-    private val sourceTypeMarkerRegex = Regex(
-        """\(\s*(?:\w+\.)?sourceType\s*&\s*2\s*\)\s*(?:!=|<>)\s*0|\(\s*(?:\w+\.)?sourceType\s*&\s*2\s*(?:!=|<>)\s*0\s*\)""",
-        RegexOption.IGNORE_CASE,
-    )
-    private val profileQueryRegex = Regex("""SnsInfo\.userName\s*=""", RegexOption.IGNORE_CASE)
-
     override fun onEnable() {
         // Warm the snapshot cache so the query hook does not hit the database while WeChat runs a query.
         MomentsKeywordFilterAutomation.store.snapshot()
@@ -95,48 +83,15 @@ object MomentsKeywordFilter : ClickableFeature(), WeDatabaseListenerApi.IQueryLi
     private fun installSqlObjHook() {
         if (sqlObjHookInstalled) return
         sqlObjHookInstalled = true
-        
-        // Retry hook installation with exponential backoff - class may not be loaded yet
-        val maxRetries = 8
-        var delayMs = 200L
-        var attempt = 0
-        while (attempt <= maxRetries) {
-            val success = runCatching {
-                "com.tencent.mm.sdk.storage.sql.SqlObj".toClass()
-                    .reflekt()
-                    .firstMethod("toSql")
-                    .hookAfter {
-                        val sql = result as? String ?: return@hookAfter
-                        rewriteSql(sql)?.let { result = it }
-                    }
-            }.isSuccess
-            if (success) {
-                WeLogger.i(TAG, "SqlObj.toSql hook installed successfully")
-                return
-            }
-            attempt++
-            if (attempt <= maxRetries) {
-                WeLogger.w(TAG, "SqlObj hook attempt $attempt failed, retrying in ${delayMs}ms...")
-                Thread.sleep(delayMs)
-                delayMs *= 2
-            }
-        }
-        WeLogger.e(TAG, "Failed to hook SqlObj.toSql after $maxRetries retries - improve timeline filtering disabled")
-    }
-
-    override fun onEnable() {
-        // Warm the snapshot cache so the query hook does not hit the database while WeChat runs a query.
-        MomentsKeywordFilterAutomation.store.snapshot()
-        WeDatabaseListenerApi.addListener(this)
-        installSqlObjHook()
-    }
-
-    override fun onDisable() {
-        WeDatabaseListenerApi.removeListener(this)
-    }
-
-    override fun onClick(context: ComponentActivity) {
-        AutomationSettingsActivity.start(context, MomentsKeywordFilterAutomation)
+        runCatching {
+            "com.tencent.mm.sdk.storage.sql.SqlObj".toClass()
+                .reflekt()
+                .firstMethod("toSql")
+                .hookAfter {
+                    val sql = result as? String ?: return@hookAfter
+                    rewriteSql(sql)?.let { result = it }
+                }
+        }.onFailure { WeLogger.w(TAG, "failed to hook SqlObj.toSql for improve timeline", it) }
     }
 
     override fun onQuery(sql: String): String? = rewriteSql(sql)
@@ -146,12 +101,8 @@ object MomentsKeywordFilter : ClickableFeature(), WeDatabaseListenerApi.IQueryLi
         if (!sql.contains("from SnsInfo", ignoreCase = true)) return null
 
         val isProfile = profileQueryRegex.containsMatchIn(sql)
-        if (isProfile) return null
-
         val markerMatch = sourceTypeMarkerRegex.find(sql)
         val enhanced = sql.contains(FEED_MARKER_ENHANCED)
-        
-        // Only log in DEBUG mode - avoid string concatenation in release
         if (BuildConfig.DEBUG) {
             WeLogger.d(TAG, "snsQuery len=${sql.length} profile=$isProfile marker=${markerMatch?.value} enhanced=$enhanced head=${sql.take(300)}")
         }
@@ -220,38 +171,11 @@ object MomentsKeywordFilter : ClickableFeature(), WeDatabaseListenerApi.IQueryLi
         if (keywords.isEmpty()) return null
         return when (rule.mode) {
             AutomationKeywordMode.STRING_LIST ->
-                keywords.joinToString(" OR ", "(", ")") { getCachedKeywordExpr(it, rule.ignoreCase, rule.mode) }
+                keywords.joinToString(" OR ", "(", ")") { containsSql(it, rule.ignoreCase) }
             AutomationKeywordMode.EXACT ->
-                keywords.joinToString(" OR ", "(", ")") { getCachedKeywordExpr(it, rule.ignoreCase, rule.mode) }
+                keywords.joinToString(" OR ", "(", ")") { exactSql(it, rule.ignoreCase) }
             // Regex cannot be evaluated by SQLite without a host UDF; the editor does not offer it.
             AutomationKeywordMode.REGEX -> null
-        }
-    }
-
-    private fun getCachedKeywordExpr(keyword: String, ignoreCase: Boolean, mode: AutomationKeywordMode): String {
-        val cacheKey = "$keyword:$ignoreCase:$mode"
-        return keywordExprCache.getOrPut(cacheKey) {
-            // Pre-compute the byte array and hex representation for this keyword
-            val bytes = keyword.toByteArray(Charsets.UTF_8)
-            val encoded = encodeProtoStringField(5, keyword.toByteArray(Charsets.UTF_8))
-            val lowerBytes = lowerAscii(bytes)
-            
-            val containsExpr = "instr(lower(content), X'${hex(lowerBytes)}') > 0"
-            val exactExpr = "instr(lower(content), X'${hex(lowerAscii(encoded))}') > 0"
-            val rawContainsExpr = "instr(content, X'${hex(bytes)}') > 0"
-            val rawExactExpr = "instr(content, X'${hex(encoded)}') > 0"
-            
-            // Store all variants separated by |
-            "$containsExpr|$exactExpr|$rawContainsExpr|$rawExactExpr"
-        }
-    }
-
-    private fun getKeywordExpr(cached: String, mode: AutomationKeywordMode, ignoreCase: Boolean): String {
-        val parts = cached.split("|")
-        return when (mode) {
-            AutomationKeywordMode.STRING_LIST -> if (ignoreCase) parts[0] else parts[2]
-            AutomationKeywordMode.EXACT -> if (ignoreCase) parts[1] else parts[3]
-            else -> ""
         }
     }
 
@@ -299,3 +223,4 @@ object MomentsKeywordFilter : ClickableFeature(), WeDatabaseListenerApi.IQueryLi
     private fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02X".format(it.toInt() and 0xFF) }
 
     private fun sqlString(value: String): String = "'" + value.replace("'", "''") + "'"
+}
