@@ -1,5 +1,7 @@
 package dev.ujhhgtg.wekit.features.items.moments
 
+import android.os.Handler
+import android.os.Looper
 import androidx.activity.ComponentActivity
 import dev.ujhhgtg.reflekt.reflekt
 import dev.ujhhgtg.reflekt.utils.toClass
@@ -83,15 +85,35 @@ object MomentsKeywordFilter : ClickableFeature(), WeDatabaseListenerApi.IQueryLi
     private fun installSqlObjHook() {
         if (sqlObjHookInstalled) return
         sqlObjHookInstalled = true
-        runCatching {
-            "com.tencent.mm.sdk.storage.sql.SqlObj".toClass()
-                .reflekt()
-                .firstMethod("toSql")
-                .hookAfter {
-                    val sql = result as? String ?: return@hookAfter
-                    rewriteSql(sql)?.let { result = it }
-                }
-        }.onFailure { WeLogger.w(TAG, "failed to hook SqlObj.toSql for improve timeline", it) }
+        // SqlObj may not be loaded yet when onEnable() runs (WeChat lazy-loads the sns stack),
+        // so retry asynchronously with exponential backoff instead of blocking the main thread.
+        var attempt = 0
+        var delayMs = 200L
+        fun attemptHook() {
+            val ok = runCatching {
+                "com.tencent.mm.sdk.storage.sql.SqlObj".toClass()
+                    .reflekt()
+                    .firstMethod("toSql")
+                    .hookAfter {
+                        val sql = result as? String ?: return@hookAfter
+                        rewriteSql(sql)?.let { result = it }
+                    }
+            }.onFailure {
+                if (BuildConfig.DEBUG) WeLogger.w(TAG, "SqlObj.toSql hook attempt ${attempt + 1} failed", it)
+            }.isSuccess
+            if (ok) {
+                if (BuildConfig.DEBUG) WeLogger.i(TAG, "SqlObj.toSql hook installed")
+                return
+            }
+            attempt++
+            if (attempt >= 8) {
+                WeLogger.e(TAG, "failed to hook SqlObj.toSql after 8 attempts; improve timeline filter disabled")
+                return
+            }
+            Handler(Looper.getMainLooper()).postDelayed({ attemptHook() }, delayMs)
+            delayMs *= 2
+        }
+        attemptHook()
     }
 
     override fun onQuery(sql: String): String? = rewriteSql(sql)
