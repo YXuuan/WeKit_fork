@@ -8,6 +8,7 @@ import dalvik.system.InMemoryDexClassLoader
 import dev.ujhhgtg.reflekt.reflekt
 import dev.ujhhgtg.reflekt.utils.ReflectionClassLoader
 import dev.ujhhgtg.reflekt.utils.toClass
+import dev.ujhhgtg.wekit.BuildConfig
 import dev.ujhhgtg.wekit.R
 import dev.ujhhgtg.wekit.constants.PackageNames
 import dev.ujhhgtg.wekit.dexkit.cache.DexCacheManager
@@ -24,6 +25,7 @@ import dev.ujhhgtg.wekit.loader.utils.NativeLoader
 import dev.ujhhgtg.wekit.loader.utils.ParcelableFixer
 import dev.ujhhgtg.wekit.loader.utils.ResourcesInjector
 import dev.ujhhgtg.wekit.utils.HostInfo
+import dev.ujhhgtg.wekit.utils.ResourceDiagnostics
 import dev.ujhhgtg.wekit.utils.RuntimeConfig
 import dev.ujhhgtg.wekit.utils.TargetProcesses
 import dev.ujhhgtg.wekit.utils.WeLogger
@@ -206,6 +208,19 @@ object ModuleLoader {
 
         val appContext = context.applicationContext ?: context
         ResourcesInjector.injectModuleRes(appContext.resources)
+        if (BuildConfig.DEBUG) {
+            WeLogger.i(
+                TAG,
+                "launch: process=${TargetProcesses.currentName}, type=${TargetProcesses.currentType}, " +
+                    "isInMain=${TargetProcesses.isInMain}"
+            )
+            WeLogger.i(TAG, "launch context: ${ResourceDiagnostics.describeContext(context)}")
+            WeLogger.i(TAG, "launch appContext: ${ResourceDiagnostics.describeContext(appContext)}")
+            WeLogger.i(TAG, "launch host application: ${ResourceDiagnostics.describeContext(HostInfo.application)}")
+            WeLogger.i(TAG, "launch injector: ${ResourcesInjector.debugDescribe(appContext.resources)}")
+            WeLogger.i(TAG, "launch probes: ${ResourceDiagnostics.probeNotificationStrings(appContext)}")
+            ResourceDiagnostics.installEnvironmentWatcher(HostInfo.application)
+        }
         WeKitLocaleController.initializeInjectedHost(HostInfo.application)
 
         if (TargetProcesses.isInMain) {

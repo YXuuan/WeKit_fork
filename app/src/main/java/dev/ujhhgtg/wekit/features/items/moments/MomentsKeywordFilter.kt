@@ -16,6 +16,7 @@ import dev.ujhhgtg.wekit.features.automation.AutomationScopeType
 import dev.ujhhgtg.wekit.features.automation.AutomationSnapshot
 import dev.ujhhgtg.wekit.features.core.ClickableFeature
 import dev.ujhhgtg.wekit.features.core.FeatureCategoryIds
+import dev.ujhhgtg.wekit.utils.TargetProcesses
 import dev.ujhhgtg.wekit.utils.WeLogger
 import java.io.ByteArrayOutputStream
 
@@ -61,14 +62,29 @@ object MomentsKeywordFilter : ClickableFeature(), WeDatabaseListenerApi.IQueryLi
 
     override fun onEnable() {
         // Warm the snapshot cache so the query hook does not hit the database while WeChat runs a query.
-        MomentsKeywordFilterAutomation.store.snapshot()
+        val snapshot = MomentsKeywordFilterAutomation.store.snapshot()
+        if (BuildConfig.DEBUG) {
+            WeLogger.i(
+                TAG,
+                "onEnable: process=${TargetProcesses.currentName} thread=${Thread.currentThread().name} " +
+                    "scopes=${describeSnapshot(snapshot)}"
+            )
+        }
         WeDatabaseListenerApi.addListener(this)
         installSqlObjHook()
     }
 
     override fun onDisable() {
+        if (BuildConfig.DEBUG) {
+            WeLogger.i(TAG, "onDisable: process=${TargetProcesses.currentName} thread=${Thread.currentThread().name}")
+        }
         WeDatabaseListenerApi.removeListener(this)
     }
+
+    private fun describeSnapshot(snapshot: AutomationSnapshot): String =
+        snapshot.scopes.values.joinToString(prefix = "[", postfix = "]") { stored ->
+            "${stored.scope.type}:${stored.scope.scopeId}:presets=${stored.presets}"
+        }
 
     override fun onClick(context: ComponentActivity) {
         AutomationSettingsActivity.start(context, MomentsKeywordFilterAutomation)
@@ -90,6 +106,9 @@ object MomentsKeywordFilter : ClickableFeature(), WeDatabaseListenerApi.IQueryLi
         var attempt = 0
         var delayMs = 200L
         fun attemptHook() {
+            if (BuildConfig.DEBUG) {
+                WeLogger.d(TAG, "SqlObj.toSql hook attempt ${attempt + 1} (delay=$delayMs)")
+            }
             val ok = runCatching {
                 "com.tencent.mm.sdk.storage.sql.SqlObj".toClass()
                     .reflekt()
@@ -116,10 +135,21 @@ object MomentsKeywordFilter : ClickableFeature(), WeDatabaseListenerApi.IQueryLi
         attemptHook()
     }
 
-    override fun onQuery(sql: String): String? = rewriteSql(sql)
+    override fun onQuery(sql: String): String? {
+        if (BuildConfig.DEBUG && sql.contains("from SnsInfo", ignoreCase = true)) {
+            WeLogger.d(
+                TAG,
+                "onQuery SnsInfo: thread=${Thread.currentThread().name} len=${sql.length}\n${WeLogger.currentStackTrace}"
+            )
+        }
+        return rewriteSql(sql)
+    }
 
     private fun rewriteSql(sql: String): String? {
-        if (sql.contains(FILTER_MARKER)) return null
+        if (sql.contains(FILTER_MARKER)) {
+            if (BuildConfig.DEBUG) WeLogger.d(TAG, "rewriteSql: already marked, skip len=${sql.length}")
+            return null
+        }
         if (!sql.contains("from SnsInfo", ignoreCase = true)) return null
 
         val isProfile = profileQueryRegex.containsMatchIn(sql)
@@ -127,10 +157,19 @@ object MomentsKeywordFilter : ClickableFeature(), WeDatabaseListenerApi.IQueryLi
         val enhanced = sql.contains(FEED_MARKER_ENHANCED)
         if (BuildConfig.DEBUG) {
             WeLogger.d(TAG, "snsQuery len=${sql.length} profile=$isProfile marker=${markerMatch?.value} enhanced=$enhanced head=${sql.take(300)}")
+            WeLogger.logChunkedD(TAG, "snsQuery full:\n$sql")
+            WeLogger.d(TAG, "snsQuery thread=${Thread.currentThread().name}\n${WeLogger.currentStackTrace}")
         }
-        if (isProfile) return null
+        if (isProfile) {
+            if (BuildConfig.DEBUG) WeLogger.d(TAG, "rewriteSql: profile query, skip")
+            return null
+        }
 
-        val condition = conditionFor(MomentsKeywordFilterAutomation.store.snapshot()) ?: return null
+        val condition = conditionFor(MomentsKeywordFilterAutomation.store.snapshot())
+        if (condition == null) {
+            if (BuildConfig.DEBUG) WeLogger.d(TAG, "rewriteSql: no active condition, skip")
+            return null
+        }
         val rewritten = when {
             markerMatch != null ->
                 sql.replaceRange(markerMatch.range, markerMatch.value + " AND $FILTER_MARKER $condition")
@@ -138,18 +177,28 @@ object MomentsKeywordFilter : ClickableFeature(), WeDatabaseListenerApi.IQueryLi
                 sql.replaceFirst(FEED_MARKER_ENHANCED, "$FEED_MARKER_ENHANCED AND $FILTER_MARKER $condition")
             else -> return null
         }
-        if (BuildConfig.DEBUG) WeLogger.i(TAG, "rewrote moments query marker=${markerMatch?.value ?: "enhanced"}")
+        if (BuildConfig.DEBUG) {
+            WeLogger.i(TAG, "rewrote moments query marker=${markerMatch?.value ?: "enhanced"} condition=$condition")
+            WeLogger.logChunkedD(TAG, "rewritten sql:\n$rewritten")
+        }
         return rewritten
     }
 
     private fun conditionFor(snapshot: AutomationSnapshot): String? {
-        if (snapshot === cachedSnapshot) return cachedCondition
+        if (snapshot === cachedSnapshot) {
+            if (BuildConfig.DEBUG) {
+                WeLogger.d(TAG, "conditionFor: cache hit condition=${cachedCondition?.take(600)}")
+            }
+            return cachedCondition
+        }
         val condition = buildCondition(snapshot)
         cachedSnapshot = snapshot
         cachedCondition = condition
         if (condition != null) {
             WeLogger.i(TAG, "moments feed keyword filter active")
             if (BuildConfig.DEBUG) WeLogger.d(TAG, "condition=${condition.take(600)}")
+        } else if (BuildConfig.DEBUG) {
+            WeLogger.d(TAG, "conditionFor: rebuilt with no condition (filter inactive)")
         }
         return condition
     }
@@ -160,7 +209,15 @@ object MomentsKeywordFilter : ClickableFeature(), WeDatabaseListenerApi.IQueryLi
      */
     private fun buildCondition(snapshot: AutomationSnapshot): String? {
         val contactScopes = snapshot.scopes.values.filter { it.scope.type == AutomationScopeType.CONTACT }
+        if (BuildConfig.DEBUG) {
+            WeLogger.d(
+                TAG,
+                "buildCondition: scopes=${describeSnapshot(snapshot)} " +
+                    "contactScopes=${contactScopes.joinToString { it.scope.scopeId }}"
+            )
+        }
         val globalHide = hideExpression(snapshot.resolve(null))
+        if (BuildConfig.DEBUG) WeLogger.d(TAG, "buildCondition: globalHide=${globalHide?.take(600)}")
         val parts = ArrayList<String>()
         if (globalHide != null) {
             if (contactScopes.isEmpty()) {
@@ -174,30 +231,54 @@ object MomentsKeywordFilter : ClickableFeature(), WeDatabaseListenerApi.IQueryLi
             }
         }
         for (stored in contactScopes) {
-            val hide = hideExpression(snapshot.resolve(stored.scope.scopeId)) ?: continue
+            val hide = hideExpression(snapshot.resolve(stored.scope.scopeId))
+            if (BuildConfig.DEBUG) {
+                WeLogger.d(TAG, "buildCondition: contact=${stored.scope.scopeId} hide=${hide?.take(600)}")
+            }
+            if (hide == null) continue
             parts += "(SnsInfo.userName = ${sqlString(stored.scope.scopeId)} AND ($hide))"
         }
-        if (parts.isEmpty()) return null
-        return "NOT (" + parts.joinToString(" OR ") + ")"
+        if (parts.isEmpty()) {
+            if (BuildConfig.DEBUG) WeLogger.d(TAG, "buildCondition: no parts, filter inactive")
+            return null
+        }
+        val condition = "NOT (" + parts.joinToString(" OR ") + ")"
+        if (BuildConfig.DEBUG) WeLogger.d(TAG, "buildCondition: parts=${parts.size} condition=${condition.take(600)}")
+        return condition
     }
 
     /** Active scope switch plus the keyword rule, both resolved for one author (or global). */
     private fun hideExpression(rules: AutomationRules): String? {
-        if (!rules[MomentsKeywordFilterAutomation.active].enabled) return null
+        if (!rules[MomentsKeywordFilterAutomation.active].enabled) {
+            if (BuildConfig.DEBUG) WeLogger.d(TAG, "hideExpression: active switch off")
+            return null
+        }
         return keywordExpression(rules[MomentsKeywordFilterAutomation.keyword])
     }
 
     private fun keywordExpression(rule: AutomationKeywordRule): String? {
-        if (!rule.enabled) return null
+        if (!rule.enabled) {
+            if (BuildConfig.DEBUG) WeLogger.d(TAG, "keywordExpression: keyword rule disabled")
+            return null
+        }
         val keywords = rule.strings.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        if (keywords.isEmpty()) return null
+        if (keywords.isEmpty()) {
+            if (BuildConfig.DEBUG) WeLogger.d(TAG, "keywordExpression: no keywords configured")
+            return null
+        }
+        if (BuildConfig.DEBUG) {
+            WeLogger.d(TAG, "keywordExpression: mode=${rule.mode} ignoreCase=${rule.ignoreCase} keywords=$keywords")
+        }
         return when (rule.mode) {
             AutomationKeywordMode.STRING_LIST ->
                 keywords.joinToString(" OR ", "(", ")") { containsSql(it, rule.ignoreCase) }
             AutomationKeywordMode.EXACT ->
                 keywords.joinToString(" OR ", "(", ")") { exactSql(it, rule.ignoreCase) }
             // Regex cannot be evaluated by SQLite without a host UDF; the editor does not offer it.
-            AutomationKeywordMode.REGEX -> null
+            AutomationKeywordMode.REGEX -> {
+                if (BuildConfig.DEBUG) WeLogger.w(TAG, "keywordExpression: regex mode unsupported in SQL, ignored")
+                null
+            }
         }
     }
 
