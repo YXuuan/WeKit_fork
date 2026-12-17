@@ -141,7 +141,7 @@ object ResourceDiagnostics {
         append(' ').append(attempt("getValue") {
             val tv = TypedValue()
             resources.getValue(id, tv, true)
-            "dataType=${tv.dataType} data=0x${Integer.toHexString(tv.data)} (${tv.data}) " +
+            "type=${tv.type} data=0x${Integer.toHexString(tv.data)} (${tv.data}) " +
                 "string=${stringInfo(tv.string)} coerce=${stringInfo(tv.coerceToString())} " +
                 "cookie=${tv.assetCookie} density=${tv.density} " +
                 "changingConfigurations=0x${Integer.toHexString(tv.changingConfigurations)}"
