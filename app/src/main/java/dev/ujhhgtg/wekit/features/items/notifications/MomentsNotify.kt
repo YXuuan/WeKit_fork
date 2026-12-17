@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.util.TypedValue
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -70,6 +71,36 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener {
     private const val MAX_NOTIFIED_IDS = 2000
 
     private val notifiedIds = ConcurrentHashMap.newKeySet<String>()
+
+    /**
+     * Reads a module string through the host Resources with a TypedValue fallback.
+     *
+     * Diagnosed on 2026-12-17 (wekit-2026-12-17.log): after the host adds an extra asset path
+     * at runtime (apkAssets 19 -> 20, our package cookie 19 -> 20 inside the same
+     * AssetManager), the host Resources subclass (le5.j) stops resolving module string ids
+     * through its getString/getText path — getString returns "" and getText throws
+     * NotFoundException — while getValue still resolves the same entry from the injected
+     * ResourcesLoader (same object identity, hasModuleRes=true, TypedValue intact). So an
+     * empty getString result or a NotFoundException falls back to the TypedValue path.
+     */
+    private fun hostString(context: Context, id: Int, vararg formatArgs: Any?): String {
+        val direct = runCatching { context.getString(id, *formatArgs) }.getOrNull()
+        if (!direct.isNullOrEmpty()) return direct
+        val fallback = runCatching {
+            val tv = TypedValue()
+            context.resources.getValue(id, tv, true)
+            val template = tv.coerceToString()?.toString().orEmpty()
+            if (template.isEmpty()) "" else String.format(template, *formatArgs)
+        }.getOrNull().orEmpty()
+        if (BuildConfig.DEBUG) {
+            if (fallback.isEmpty()) {
+                WeLogger.e(TAG, "hostString fallback failed: id=0x${Integer.toHexString(id)}, direct=${ResourceDiagnostics.stringInfo(direct)}")
+            } else {
+                WeLogger.i(TAG, "hostString fallback used: id=0x${Integer.toHexString(id)}, resultLen=${fallback.length}, direct=${ResourceDiagnostics.stringInfo(direct)}")
+            }
+        }
+        return fallback
+    }
 
     override fun onEnable() {
         AutoRefresh.addListener(this)
@@ -241,7 +272,7 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener {
             manager.createNotificationChannel(
                 NotificationChannel(
                     CHANNEL_ID,
-                    context.getString(R.string.feature_moments_notify_name),
+                    hostString(context, R.string.feature_moments_notify_name),
                     NotificationManager.IMPORTANCE_HIGH,
                 ).apply {
                     enableVibration(true)
@@ -249,7 +280,7 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener {
                     setSound(null, null)
                 },
             )
-            if (BuildConfig.DEBUG) WeLogger.i(TAG, "channel created: id=$CHANNEL_ID, name=${context.getString(R.string.feature_moments_notify_name)}")
+            if (BuildConfig.DEBUG) WeLogger.i(TAG, "channel created: id=$CHANNEL_ID, name=${hostString(context, R.string.feature_moments_notify_name)}")
         }
         val names = owners.map { WeDatabaseApi.getDisplayName(it) }
         if (BuildConfig.DEBUG) {
@@ -259,12 +290,12 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener {
         }
         val displayNames = names.toSet()
         val body = if (displayNames.size == 1) {
-            context.getString(R.string.moments_notify_body_single, displayNames.first())
+            hostString(context, R.string.moments_notify_body_single, displayNames.first())
         } else {
-            context.getString(R.string.moments_notify_body_multi, displayNames.joinToString("、"))
+            hostString(context, R.string.moments_notify_body_multi, displayNames.joinToString("、"))
         }
         if (BuildConfig.DEBUG) {
-            val debugTitle = context.getString(R.string.feature_moments_notify_name)
+            val debugTitle = hostString(context, R.string.feature_moments_notify_name)
             WeLogger.i(
                 TAG,
                 "publishing notification: title=${ResourceDiagnostics.stringInfo(debugTitle)}, " +
@@ -279,7 +310,7 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener {
         }
         val builder = Notification.Builder(context, CHANNEL_ID)
             .setSmallIcon(context.applicationInfo.icon.takeIf { it != 0 } ?: android.R.drawable.stat_notify_chat)
-            .setContentTitle(context.getString(R.string.feature_moments_notify_name))
+            .setContentTitle(hostString(context, R.string.feature_moments_notify_name))
             .setContentText(body)
             .setTicker(body)
             .setAutoCancel(true)
@@ -290,8 +321,8 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener {
         if (names.size > 1) {
             builder.setStyle(
                 Notification.InboxStyle()
-                    .setBigContentTitle(context.getString(R.string.feature_moments_notify_name))
-                    .also { style -> names.forEach { style.addLine(context.getString(R.string.moments_notify_body_single, it)) } },
+                    .setBigContentTitle(hostString(context, R.string.feature_moments_notify_name))
+                    .also { style -> names.forEach { style.addLine(hostString(context, R.string.moments_notify_body_single, it)) } },
             )
         }
         val notificationId = System.nanoTime().toInt() and 0x3FFFFFFF
