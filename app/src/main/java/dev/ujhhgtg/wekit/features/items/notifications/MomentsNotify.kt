@@ -28,15 +28,19 @@ import dev.ujhhgtg.wekit.features.api.core.WeApi
 import dev.ujhhgtg.wekit.features.api.core.WeDatabaseApi
 import dev.ujhhgtg.wekit.features.api.core.models.IWeContact
 import dev.ujhhgtg.wekit.features.api.ui.WeMomentsApi
+import dev.ujhhgtg.wekit.features.api.ui.WeMomentsContextMenuApi
 import dev.ujhhgtg.wekit.features.core.ClickableFeature
 import dev.ujhhgtg.wekit.features.core.FeatureCategoryIds
 import dev.ujhhgtg.wekit.features.items.moments.AutoRefresh
+import dev.ujhhgtg.wekit.features.items.moments.DisplayDetails
+import dev.ujhhgtg.wekit.features.items.moments.localizedMomentsString
 import dev.ujhhgtg.wekit.data.KvStore
 import dev.ujhhgtg.wekit.i18n.LocalWeKitLocalizedContext
 import dev.ujhhgtg.wekit.loader.utils.ResourcesInjector
 import dev.ujhhgtg.wekit.ui.content.AlertDialogContent
 import dev.ujhhgtg.wekit.ui.content.contacts.ContactsSelectorScreen
 import dev.ujhhgtg.wekit.ui.content.TextButton
+import dev.ujhhgtg.wekit.ui.utils.StarIcon
 import dev.ujhhgtg.wekit.ui.utils.showComposeDialog
 import dev.ujhhgtg.wekit.utils.HostInfo
 import dev.ujhhgtg.wekit.utils.ResourceDiagnostics
@@ -56,7 +60,8 @@ import java.util.concurrent.ConcurrentHashMap
  * AutoLikeMoments does, dedups by stable snsId, merges one refresh cycle into a single
  * notification, and posts through its own channel (independent of 自定义通知's).
  */
-object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener {
+object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
+    WeMomentsContextMenuApi.IMenuItemsProvider {
 
     override val technicalId = "朋友圈通知"
     override val nameRes = R.string.feature_moments_notify_name
@@ -69,8 +74,16 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener {
     private const val WATERMARK_KEY_PREFIX = "moments_notify_watermark_"
     private const val NOTIFIED_KEY = "moments_notify_notified"
     private const val MAX_NOTIFIED_IDS = 2000
+    private const val MENU_ENABLE_ID = 777026
+    private const val MENU_DISABLE_ID = 777027
 
     private val notifiedIds = ConcurrentHashMap.newKeySet<String>()
+
+    init {
+        // The Moments avatar long-press menu stays available even when this feature is switched
+        // off, so the friend list itself remains maintainable; shouldShow decides per entry.
+        WeMomentsContextMenuApi.addProvider(this)
+    }
 
     /**
      * Reads a module string through the host Resources with a TypedValue fallback.
@@ -109,6 +122,59 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener {
 
     override fun onDisable() {
         AutoRefresh.removeListener(this)
+    }
+
+    /** Whether [wxid] is on the Moments-notification friend list. */
+    fun isNotifyFriend(wxid: String): Boolean =
+        wxid.isNotEmpty() && wxid in KvStore.getStringSetOrDef(FRIENDS_KEY, emptySet())
+
+    /** Adds [wxid] to / removes it from the friend list; safe to call with the feature off. */
+    fun setNotifyFriend(wxid: String, enabled: Boolean) {
+        if (wxid.isEmpty()) return
+        val updated = KvStore.getStringSetOrDef(FRIENDS_KEY, emptySet()).let {
+            if (enabled) it + wxid else it - wxid
+        }
+        KvStore.putStringSet(FRIENDS_KEY, updated)
+        if (BuildConfig.DEBUG) {
+            WeLogger.i(TAG, "setNotifyFriend: wxid=$wxid enabled=$enabled size=${updated.size}")
+        }
+    }
+
+    override fun getMenuItems(): List<WeMomentsContextMenuApi.MenuItem> {
+        return listOf(
+            WeMomentsContextMenuApi.MenuItem(
+                MENU_ENABLE_ID,
+                localizedMomentsString(R.string.moments_notify_menu_enable),
+                StarIcon,
+                { moment, _ ->
+                    val owner = WeMomentsApi.getOwnerWxId(moment.snsInfo)
+                    !owner.isNullOrEmpty() && owner != WeApi.selfWxId && !isNotifyFriend(owner)
+                },
+            ) { moment ->
+                val owner = WeMomentsApi.getOwnerWxId(moment.snsInfo)
+                if (!owner.isNullOrEmpty()) {
+                    setNotifyFriend(owner, true)
+                    showToast(moment.activity, moment.activity.localizedMomentsString(R.string.moments_notify_menu_enabled_toast))
+                    DisplayDetails.refreshVisibleItems(moment.activity)
+                }
+            },
+            WeMomentsContextMenuApi.MenuItem(
+                MENU_DISABLE_ID,
+                localizedMomentsString(R.string.moments_notify_menu_disable),
+                StarIcon,
+                { moment, _ ->
+                    val owner = WeMomentsApi.getOwnerWxId(moment.snsInfo)
+                    !owner.isNullOrEmpty() && owner != WeApi.selfWxId && isNotifyFriend(owner)
+                },
+            ) { moment ->
+                val owner = WeMomentsApi.getOwnerWxId(moment.snsInfo)
+                if (!owner.isNullOrEmpty()) {
+                    setNotifyFriend(owner, false)
+                    showToast(moment.activity, moment.activity.localizedMomentsString(R.string.moments_notify_menu_disabled_toast))
+                    DisplayDetails.refreshVisibleItems(moment.activity)
+                }
+            },
+        )
     }
 
     override fun onRefresh() {

@@ -34,6 +34,7 @@ import dev.ujhhgtg.wekit.dexkit.dsl.dexField
 import dev.ujhhgtg.wekit.dexkit.dsl.dexMethod
 import dev.ujhhgtg.wekit.features.api.ui.WeMomentsApi
 import dev.ujhhgtg.wekit.features.core.ClickableFeature
+import dev.ujhhgtg.wekit.features.items.notifications.MomentsNotify
 import dev.ujhhgtg.wekit.features.core.FeatureCategoryIds
 import dev.ujhhgtg.wekit.data.KvStore.prefOption
 import dev.ujhhgtg.wekit.ui.content.AlertDialogContent
@@ -76,6 +77,7 @@ object DisplayDetails : ClickableFeature(), IResolveDex {
     private const val PH_TYPE = $$"$type"
     private const val PH_SNS_ID = $$"$snsId"
     private const val PH_USER_NAME = $$"$userName"
+    private const val PH_FAV_TAG = $$"$favTag"
 
     private val TIMESTAMP_REGEX = Regex(
         """^\d+分钟前$|^\d+小时前$|^\d+天前$|^刚刚$|^昨天$|^\d+\s*mins?\s*ago$|^\d+\s*hrs?\s*ago$|^\d+\s*days?\s*ago$|^yesterday$""",
@@ -139,7 +141,7 @@ object DisplayDetails : ClickableFeature(), IResolveDex {
                                         modifier = Modifier.padding(start = 16.dp, top = 8.dp),
                                     )
                                     PlaceholderChips(
-                                        placeholders = listOf(PH_ORIGINAL, PH_TIME, PH_TYPE, PH_SNS_ID, PH_USER_NAME),
+                                        placeholders = listOf(PH_ORIGINAL, PH_TIME, PH_TYPE, PH_SNS_ID, PH_USER_NAME, PH_FAV_TAG),
                                         value = textFormatValue,
                                         isFieldFocused = isTextFormatFocused,
                                         onValueChange = {
@@ -271,12 +273,28 @@ object DisplayDetails : ClickableFeature(), IResolveDex {
         } else {
             textFormat
         }
+        val favTag = if (MomentsNotify.isNotifyFriend(userName)) {
+            localizedMomentsString(R.string.moments_notify_fav_tag)
+        } else {
+            ""
+        }
         return format
             .replace(PH_ORIGINAL, originalText)
             .replace(PH_TIME, timeText)
             .replace(PH_TYPE, typeText)
             .replace(PH_SNS_ID, snsId.toString())
             .replace(PH_USER_NAME, userName)
+            .replace(PH_FAV_TAG, favTag)
+    }
+
+    /**
+     * Rebuilds every visible Moments row so in-place menu toggles (e.g. MomentsNotify's
+     * enable/disable reminder entries) re-render the bottom text immediately.
+     */
+    fun refreshVisibleItems(activity: Activity) {
+        val root = activity.rootView
+        val container = root.findViewWhich { it is WxRecyclerView } as? WxRecyclerView ?: return
+        container.adapter?.notifyDataSetChanged()
     }
 
     private val fieldSnsId by dexField {

@@ -4007,6 +4007,11 @@
     <string name="moments_notify_pick_button">选择好友</string>
     <string name="moments_notify_body_single">好友 %1$s 发布了新朋友圈</string>
     <string name="moments_notify_body_multi">好友 %1$s 发布了新朋友圈</string>
+    <string name="moments_notify_menu_enable">开启提醒</string>
+    <string name="moments_notify_menu_disable">关闭提醒</string>
+    <string name="moments_notify_menu_enabled_toast">已开启提醒</string>
+    <string name="moments_notify_menu_disabled_toast">已关闭提醒</string>
+    <string name="moments_notify_fav_tag">特别关注</string>
     <string name="feature_moments_keyword_filter_name">朋友圈关键词屏蔽</string>
     <string name="feature_moments_keyword_filter_description">按关键词隐藏朋友圈列表中的动态（单好友页除外）。</string>
     <string name="moments_keyword_filter_global_summary">朋友圈列表的关键词规则</string>

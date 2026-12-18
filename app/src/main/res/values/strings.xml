@@ -3994,6 +3994,11 @@
     <string name="moments_notify_pick_button">Pick friends</string>
     <string name="moments_notify_body_single">Friend %1$s posted a new Moment</string>
     <string name="moments_notify_body_multi">Friends %1$s posted new Moments</string>
+    <string name="moments_notify_menu_enable">Enable reminders</string>
+    <string name="moments_notify_menu_disable">Disable reminders</string>
+    <string name="moments_notify_menu_enabled_toast">Reminders enabled</string>
+    <string name="moments_notify_menu_disabled_toast">Reminders disabled</string>
+    <string name="moments_notify_fav_tag">Favorites</string>
     <string name="feature_moments_keyword_filter_name">Moments keyword filter</string>
     <string name="feature_moments_keyword_filter_description">Hide Moments list items whose content matches the configured keywords (single-friend page excluded).</string>
     <string name="moments_keyword_filter_global_summary">Keyword rules for the Moments list</string>
