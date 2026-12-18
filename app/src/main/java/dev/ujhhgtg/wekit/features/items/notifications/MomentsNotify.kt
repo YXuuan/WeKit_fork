@@ -33,6 +33,7 @@ import dev.ujhhgtg.wekit.features.core.ClickableFeature
 import dev.ujhhgtg.wekit.features.core.FeatureCategoryIds
 import dev.ujhhgtg.wekit.features.items.moments.AutoRefresh
 import dev.ujhhgtg.wekit.features.items.moments.DisplayDetails
+import dev.ujhhgtg.wekit.features.items.moments.MomentsKeywordFilter
 import dev.ujhhgtg.wekit.features.items.moments.localizedMomentsString
 import dev.ujhhgtg.wekit.data.KvStore
 import dev.ujhhgtg.wekit.i18n.LocalWeKitLocalizedContext
@@ -227,7 +228,7 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
 
     private fun scanAndNotify(friends: Set<String>, watermarkSeconds: Long, account: String) {
         val sql = """
-            SELECT snsId, userName, createTime
+            SELECT snsId, userName, createTime, content
             FROM SnsInfo
             WHERE snsId != 0
               AND createTime > ?
@@ -268,6 +269,15 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
                 }
                 if (owner.isEmpty() || owner == WeApi.selfWxId) continue
                 if (owner !in friends) continue
+                // Moments blocked by the keyword rules are skipped entirely: no dedup record
+                // is consumed and the watermark still advances past them, so they never notify
+                // even if the keywords are relaxed later.
+                if (MomentsKeywordFilter.isContentHidden(owner, cursor.getBlob(3))) {
+                    if (BuildConfig.DEBUG) {
+                        WeLogger.d(TAG, "scan row[$scanned]: blocked by keyword rules, owner=$owner snsId=$snsId")
+                    }
+                    continue
+                }
                 if (!recordNotified(snsId.toString(), owner, createTime)) continue
                 owners.add(owner)
                 if (BuildConfig.DEBUG) WeLogger.d(TAG, "matched row: snsId=$snsId, owner=$owner, createTime=$createTime")

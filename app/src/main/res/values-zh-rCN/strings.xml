@@ -4000,7 +4000,7 @@
         <item quantity="other">%1$d 项</item>
     </plurals>
     <string name="feature_moments_notify_name">朋友圈通知</string>
-    <string name="feature_moments_notify_description">自动刷新完成后，指定好友发布新朋友圈时发送系统通知。需先开启「自动刷新」。</string>
+    <string name="feature_moments_notify_description">自动刷新完成后，指定好友发布新朋友圈时发送系统通知。需先开启「自动刷新」。「朋友圈关键词屏蔽」开启时，命中屏蔽规则的内容不提醒。</string>
     <string name="moments_notify_select_friends">选择好友</string>
     <string name="moments_notify_no_friends_hint">未选择好友，不会发送通知</string>
     <string name="moments_notify_selected_summary">已选择 %1$d 位好友</string>
