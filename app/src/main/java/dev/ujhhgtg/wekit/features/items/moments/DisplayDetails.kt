@@ -289,12 +289,15 @@ object DisplayDetails : ClickableFeature(), IResolveDex {
 
     /**
      * Rebuilds every visible Moments row so in-place menu toggles (e.g. MomentsNotify's
-     * enable/disable reminder entries) re-render the bottom text immediately.
+     * enable/disable reminder entries) re-render the bottom text immediately. WxRecyclerView
+     * extends RecyclerView at runtime, but the compile stub hierarchy hides `adapter`, so both
+     * calls are resolved through reflekt.
      */
     fun refreshVisibleItems(activity: Activity) {
         val root = activity.rootView
         val container = root.findViewWhich { it is WxRecyclerView } as? WxRecyclerView ?: return
-        container.adapter?.notifyDataSetChanged()
+        val adapter = container.reflekt().firstMethodOrNull { name = "getAdapter"; parameters() }?.invoke() ?: return
+        adapter.reflekt().firstMethodOrNull { name = "notifyDataSetChanged"; parameters() }?.invoke()
     }
 
     private val fieldSnsId by dexField {
