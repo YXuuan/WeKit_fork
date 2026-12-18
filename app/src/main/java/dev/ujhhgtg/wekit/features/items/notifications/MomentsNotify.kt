@@ -149,6 +149,9 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
                 StarIcon,
                 { moment, _ ->
                     val owner = WeMomentsApi.getOwnerWxId(moment.snsInfo)
+                    if (BuildConfig.DEBUG) {
+                        WeLogger.d(TAG, "enable menu shouldShow: owner=$owner self=${WeApi.selfWxId} inList=${owner?.let(::isNotifyFriend)}")
+                    }
                     !owner.isNullOrEmpty() && owner != WeApi.selfWxId && !isNotifyFriend(owner)
                 },
             ) { moment ->
@@ -165,6 +168,9 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
                 StarIcon,
                 { moment, _ ->
                     val owner = WeMomentsApi.getOwnerWxId(moment.snsInfo)
+                    if (BuildConfig.DEBUG) {
+                        WeLogger.d(TAG, "disable menu shouldShow: owner=$owner self=${WeApi.selfWxId} inList=${owner?.let(::isNotifyFriend)}")
+                    }
                     !owner.isNullOrEmpty() && owner != WeApi.selfWxId && isNotifyFriend(owner)
                 },
             ) { moment ->

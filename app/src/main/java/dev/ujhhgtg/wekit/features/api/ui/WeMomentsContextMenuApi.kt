@@ -6,6 +6,7 @@ import android.graphics.drawable.Drawable
 import android.view.ContextMenu
 import dev.ujhhgtg.reflekt.reflekt
 import dev.ujhhgtg.reflekt.utils.Modifiers
+import dev.ujhhgtg.wekit.BuildConfig
 import dev.ujhhgtg.wekit.R
 import dev.ujhhgtg.wekit.dexkit.abc.IResolveDex
 import dev.ujhhgtg.wekit.dexkit.dsl.DexMethodDelegate
@@ -149,11 +150,27 @@ object WeMomentsContextMenuApi : ApiFeature(), IResolveDex {
 
     private fun handleCreateMenu(param: HookParam) {
         val menu = param.args.getOrNull(0) as? ContextMenu? ?: return
+        if (BuildConfig.DEBUG) {
+            WeLogger.d(
+                TAG,
+                "handleCreateMenu: listener=${param.thisObject!!.javaClass.name}, " +
+                    "providers=${menuItems.size}, itemIds=${menuItems.values.flatten().map { it.id }}"
+            )
+        }
         val context = resolveContext(param.thisObject!!)
+        if (BuildConfig.DEBUG) {
+            WeLogger.d(
+                TAG,
+                "handleCreateMenu context: activity=${context?.activity?.javaClass?.name}, " +
+                    "snsInfo=${context?.snsInfo?.javaClass?.name}, timeline=${context?.timelineObject?.javaClass?.name}"
+            )
+        }
 
         for (item in menuItems.values.flatten()) {
             try {
-                if (context != null && !item.shouldShow(context, item.id)) continue
+                val show = context == null || item.shouldShow(context, item.id)
+                if (BuildConfig.DEBUG) WeLogger.d(TAG, "handleCreateMenu item ${item.id}: show=$show")
+                if (!show) continue
                 menu.reflekt()
                     .firstMethod {
                         parameters(Int::class, CharSequence::class, Drawable::class)
@@ -168,6 +185,9 @@ object WeMomentsContextMenuApi : ApiFeature(), IResolveDex {
     private fun handleSelectMenu(param: HookParam) {
         val menuItem = param.args.getOrNull(0) as? android.view.MenuItem ?: return
         val clickedId = menuItem.itemId
+        if (BuildConfig.DEBUG) {
+            WeLogger.d(TAG, "handleSelectMenu: listener=${param.thisObject!!.javaClass.name}, clickedId=$clickedId")
+        }
         if (menuItems.values.flatten().none { it.id == clickedId }) return
 
         val context = resolveContext(param.thisObject!!)
