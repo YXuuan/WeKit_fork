@@ -37,6 +37,8 @@ object WeMomentsContextMenuApi : ApiFeature(), IResolveDex {
     }
 
     private val menuItems = mutableMapOf<IMenuItemsProvider, List<MenuItem>>()
+    private var creatingMenuView: View? = null
+    private var creatingMenuContext: MomentsContext? = null
 
     fun addProvider(provider: IMenuItemsProvider) {
         menuItems[provider] = provider.getMenuItems()
@@ -77,6 +79,19 @@ object WeMomentsContextMenuApi : ApiFeature(), IResolveDex {
                 "send photo fail, mediaObj is null",
                 "mediaObj is null, send failed!"
             )
+        }
+    }
+    /** Host binds the long-pressed view to the menu listener before building the menu. */
+    private val methodBindSelectedView by dexMethod {
+        matcher {
+            declaredClass(methodOnItemSelected.data.declaredClassName)
+            paramTypes(
+                "android.view.View",
+                "java.lang.String",
+                "com.tencent.mm.protocal.protobuf.TimeLineObject"
+            )
+            returnType(Void.TYPE)
+            usingEqStrings("bindOnSelectedView")
         }
     }
     private val methodImproveOnItemSelectedRegister2 by dexMethod(allowFailure = true) {
@@ -127,6 +142,29 @@ object WeMomentsContextMenuApi : ApiFeature(), IResolveDex {
         }
     }
     override fun onEnable() {
+        methodOnCreateMenu.method.hookBefore {
+            creatingMenuView = args[1] as View
+            creatingMenuContext = null
+        }
+
+        methodBindSelectedView.method.hookAfter {
+            val matched = args[0] === creatingMenuView
+            if (BuildConfig.DEBUG) {
+                WeLogger.d(TAG, "bindSelectedView: listener=${thisObject!!.javaClass.name}, matched=$matched")
+            }
+            if (matched) {
+                val context = resolveContext(thisObject!!, creatingMenuView)
+                creatingMenuContext = context
+                if (BuildConfig.DEBUG) {
+                    WeLogger.d(
+                        TAG,
+                        "bindSelectedView context: activity=${context?.activity?.javaClass?.name}, " +
+                            "snsInfo=${context?.snsInfo?.javaClass?.name}, owner=${WeMomentsApi.getOwnerWxId(context?.snsInfo)}"
+                    )
+                }
+            }
+        }
+
         methodOnCreateMenu.method.hookAfter {
             handleCreateMenu(this)
         }
@@ -153,7 +191,10 @@ object WeMomentsContextMenuApi : ApiFeature(), IResolveDex {
 
     private fun handleCreateMenu(param: HookParam) {
         val menu = param.args.getOrNull(0) as? ContextMenu? ?: return
-        val view = param.args.firstNotNullOfOrNull { it as? View }
+        val context = creatingMenuContext
+        val view = creatingMenuView
+        creatingMenuView = null
+        creatingMenuContext = null
         if (BuildConfig.DEBUG) {
             WeLogger.d(
                 TAG,
@@ -163,7 +204,6 @@ object WeMomentsContextMenuApi : ApiFeature(), IResolveDex {
                     "viewChain=${view?.let(::describeViewChain)}"
             )
         }
-        val context = resolveContext(param.thisObject!!, view)
         if (BuildConfig.DEBUG) {
             WeLogger.d(
                 TAG,
@@ -172,10 +212,11 @@ object WeMomentsContextMenuApi : ApiFeature(), IResolveDex {
                     "owner=${WeMomentsApi.getOwnerWxId(context?.snsInfo)}"
             )
         }
+        if (context == null) return
 
         for (item in menuItems.values.flatten()) {
             try {
-                val show = context == null || item.shouldShow(context, item.id)
+                val show = item.shouldShow(context, item.id)
                 // The host runs the listener chain twice for one long press; never add an entry
                 // the menu already carries.
                 val present = menu.findItem(item.id) != null
