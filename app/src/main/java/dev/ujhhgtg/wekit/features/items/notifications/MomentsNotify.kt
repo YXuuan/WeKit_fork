@@ -156,10 +156,17 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
                 },
             ) { moment ->
                 val owner = WeMomentsApi.getOwnerWxId(moment.snsInfo)
+                if (BuildConfig.DEBUG) {
+                    WeLogger.d(TAG, "enable onClick: owner=$owner activity=${moment.activity.javaClass.name}, " +
+                        "before=${owner?.let(::isNotifyFriend)}")
+                }
                 if (!owner.isNullOrEmpty()) {
                     setNotifyFriend(owner, true)
                     showToast(moment.activity, moment.activity.localizedMomentsString(R.string.moments_notify_menu_enabled_toast))
                     DisplayDetails.refreshVisibleItems(moment.activity)
+                    if (BuildConfig.DEBUG) {
+                        WeLogger.d(TAG, "enable onClick done: owner=$owner after=${isNotifyFriend(owner)}")
+                    }
                 }
             },
             WeMomentsContextMenuApi.MenuItem(
@@ -175,10 +182,17 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
                 },
             ) { moment ->
                 val owner = WeMomentsApi.getOwnerWxId(moment.snsInfo)
+                if (BuildConfig.DEBUG) {
+                    WeLogger.d(TAG, "disable onClick: owner=$owner activity=${moment.activity.javaClass.name}, " +
+                        "before=${owner?.let(::isNotifyFriend)}")
+                }
                 if (!owner.isNullOrEmpty()) {
                     setNotifyFriend(owner, false)
                     showToast(moment.activity, moment.activity.localizedMomentsString(R.string.moments_notify_menu_disabled_toast))
                     DisplayDetails.refreshVisibleItems(moment.activity)
+                    if (BuildConfig.DEBUG) {
+                        WeLogger.d(TAG, "disable onClick done: owner=$owner after=${isNotifyFriend(owner)}")
+                    }
                 }
             },
         )

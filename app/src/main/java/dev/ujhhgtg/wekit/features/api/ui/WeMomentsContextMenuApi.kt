@@ -2,8 +2,10 @@ package dev.ujhhgtg.wekit.features.api.ui
 
 import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.drawable.Drawable
 import android.view.ContextMenu
+import android.view.View
 import dev.ujhhgtg.reflekt.reflekt
 import dev.ujhhgtg.reflekt.utils.Modifiers
 import dev.ujhhgtg.wekit.BuildConfig
@@ -14,6 +16,7 @@ import dev.ujhhgtg.wekit.dexkit.dsl.data
 import dev.ujhhgtg.wekit.dexkit.dsl.dexMethod
 import dev.ujhhgtg.wekit.features.core.ApiFeature
 import dev.ujhhgtg.wekit.features.core.FeatureCategoryIds
+import dev.ujhhgtg.wekit.ui.utils.findViewWhich
 import dev.ujhhgtg.wekit.utils.HookParam
 import dev.ujhhgtg.wekit.utils.WeLogger
 import dev.ujhhgtg.wekit.utils.reflection.BString
@@ -150,27 +153,34 @@ object WeMomentsContextMenuApi : ApiFeature(), IResolveDex {
 
     private fun handleCreateMenu(param: HookParam) {
         val menu = param.args.getOrNull(0) as? ContextMenu? ?: return
+        val view = param.args.firstNotNullOfOrNull { it as? View }
         if (BuildConfig.DEBUG) {
             WeLogger.d(
                 TAG,
                 "handleCreateMenu: listener=${param.thisObject!!.javaClass.name}, " +
-                    "providers=${menuItems.size}, itemIds=${menuItems.values.flatten().map { it.id }}"
+                    "providers=${menuItems.size}, itemIds=${menuItems.values.flatten().map { it.id }}, " +
+                    "args=${param.args.joinToString { it?.javaClass?.name ?: "null" }}, " +
+                    "viewChain=${view?.let(::describeViewChain)}"
             )
         }
-        val context = resolveContext(param.thisObject!!)
+        val context = resolveContext(param.thisObject!!, view)
         if (BuildConfig.DEBUG) {
             WeLogger.d(
                 TAG,
                 "handleCreateMenu context: activity=${context?.activity?.javaClass?.name}, " +
-                    "snsInfo=${context?.snsInfo?.javaClass?.name}, timeline=${context?.timelineObject?.javaClass?.name}"
+                    "snsInfo=${context?.snsInfo?.javaClass?.name}, timeline=${context?.timelineObject?.javaClass?.name}, " +
+                    "owner=${WeMomentsApi.getOwnerWxId(context?.snsInfo)}"
             )
         }
 
         for (item in menuItems.values.flatten()) {
             try {
                 val show = context == null || item.shouldShow(context, item.id)
-                if (BuildConfig.DEBUG) WeLogger.d(TAG, "handleCreateMenu item ${item.id}: show=$show")
-                if (!show) continue
+                // The host runs the listener chain twice for one long press; never add an entry
+                // the menu already carries.
+                val present = menu.findItem(item.id) != null
+                if (BuildConfig.DEBUG) WeLogger.d(TAG, "handleCreateMenu item ${item.id}: show=$show, present=$present")
+                if (!show || present) continue
                 menu.reflekt()
                     .firstMethod {
                         parameters(Int::class, CharSequence::class, Drawable::class)
@@ -209,7 +219,24 @@ object WeMomentsContextMenuApi : ApiFeature(), IResolveDex {
         }
     }
 
-    private fun resolveContext(listener: Any): MomentsContext? {
+    private fun resolveContext(listener: Any, view: View? = null): MomentsContext? {
+        val fromListener = resolveContextFromListener(listener)
+        if (fromListener?.snsInfo != null) return fromListener
+        val fromView = view?.let { resolveContextFromView(it) }
+        if (fromView != null) {
+            if (BuildConfig.DEBUG) {
+                WeLogger.d(
+                    TAG,
+                    "resolveContext: view fallback listener=${listener.javaClass.name}, " +
+                        "activity=${fromView.activity.javaClass.name}, snsInfo=${fromView.snsInfo?.javaClass?.name}"
+                )
+            }
+            return fromView
+        }
+        return fromListener
+    }
+
+    private fun resolveContextFromListener(listener: Any): MomentsContext? {
         resolveImproveContext(listener)?.let { return it }
 
         val reflected = listener.reflekt()
@@ -218,7 +245,11 @@ object WeMomentsContextMenuApi : ApiFeature(), IResolveDex {
         val activity = reflected.fields()
             .firstNotNullOfOrNull { field ->
                 runCatching { unwrapActivity(field.get()) }.getOrNull()
-            } ?: return null
+            }
+        if (activity == null) {
+            if (BuildConfig.DEBUG) WeLogger.d(TAG, "listener fields: ${describeListenerFields(listener)}")
+            return null
+        }
 
         val timeLineObject = reflected.firstFieldOrNull {
             type = "com.tencent.mm.protocal.protobuf.TimeLineObject"
@@ -231,9 +262,54 @@ object WeMomentsContextMenuApi : ApiFeature(), IResolveDex {
                 "snsInfo is null, activity=${activity.javaClass.name}, listener=${listener.javaClass.name}, " +
                         "timeline=${describeTimeline(timeLineObject)}, stringFields=${readStringFields(listener)}"
             )
+            if (BuildConfig.DEBUG) WeLogger.d(TAG, "listener fields: ${describeListenerFields(listener)}")
         }
         return MomentsContext(activity, snsInfo, timeLineObject, listener)
     }
+
+    /** The menu listener often carries no item reference; locate the snsInfo from the long-pressed view instead. */
+    private fun resolveContextFromView(view: View): MomentsContext? {
+        val snsInfo = locateSnsInfoFromView(view) ?: return null
+        val activity = findActivity(view.context) ?: return null
+        return MomentsContext(activity, snsInfo, null, view)
+    }
+
+    private fun locateSnsInfoFromView(view: View): Any? {
+        var current: View? = view
+        while (current != null) {
+            if (WeMomentsApi.classImproveInteractionLayout.clazz.isInstance(current)) {
+                WeMomentsApi.fieldInteractionSnsInfo.field.get(current)?.let { return it }
+            }
+            current = current.parent as? View
+        }
+        return view.findViewWhich { WeMomentsApi.classImproveInteractionLayout.clazz.isInstance(it) }
+            ?.let { WeMomentsApi.fieldInteractionSnsInfo.field.get(it) }
+    }
+
+    private fun findActivity(context: Context?): Activity? {
+        var current = context
+        while (current != null) {
+            if (current is Activity) return current
+            current = (current as? ContextWrapper)?.baseContext
+        }
+        return null
+    }
+
+    private fun describeViewChain(view: View): String {
+        val names = mutableListOf<String>()
+        var current: View? = view
+        while (current != null && names.size < 8) {
+            names += current.javaClass.name
+            current = current.parent as? View
+        }
+        return names.joinToString(" <- ")
+    }
+
+    private fun describeListenerFields(listener: Any): String =
+        listener.reflekt().fields().take(30).joinToString("; ") { field ->
+            val value = runCatching { field.get() }.getOrNull()
+            "${field.name}:${field.type.name}=${value?.javaClass?.name ?: "null"}"
+        }
 
     private fun unwrapActivity(value: Any?): Activity? = when (value) {
         is Activity -> value

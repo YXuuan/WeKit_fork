@@ -28,6 +28,7 @@ import com.tencent.mm.plugin.sns.ui.improve.ImproveSnsTimelineUI
 import com.tencent.mm.ui.widget.imageview.WeImageView
 import com.tencent.mm.view.recyclerview.WxRecyclerView
 import dev.ujhhgtg.reflekt.reflekt
+import dev.ujhhgtg.wekit.BuildConfig
 import dev.ujhhgtg.wekit.dexkit.abc.IResolveDex
 import dev.ujhhgtg.wekit.dexkit.dsl.data
 import dev.ujhhgtg.wekit.dexkit.dsl.dexField
@@ -111,6 +112,9 @@ object DisplayDetails : ClickableFeature(), IResolveDex {
             val originalText = result as? String ?: ""
             originalTextBySnsId[snsId] = originalText
             result = buildBottomText(snsId, userName, createTime, type, originalText)
+            if (BuildConfig.DEBUG) {
+                WeLogger.d(TAG, "getTimeString snsId=$snsId original=$originalText formatted=$result")
+            }
         }
     }
 
@@ -212,6 +216,9 @@ object DisplayDetails : ClickableFeature(), IResolveDex {
         synchronized(attachedRoots) {
             if (!attachedRoots.add(root)) return
         }
+        if (BuildConfig.DEBUG) {
+            WeLogger.d(TAG, "attached to ${container.javaClass.name}, children=${container.childCount}")
+        }
         container.viewTreeObserver.addOnGlobalLayoutListener {
             for (i in 0 until container.childCount) {
                 runCatching {
@@ -221,8 +228,12 @@ object DisplayDetails : ClickableFeature(), IResolveDex {
         }
     }
 
-    private fun processItemView(itemView: View) {
-        val snsInfo = locateSnsInfo(itemView) ?: return
+    private fun processItemView(itemView: View, debugLabel: String? = null) {
+        val snsInfo = locateSnsInfo(itemView)
+        if (debugLabel != null && BuildConfig.DEBUG) {
+            WeLogger.d(TAG, "process[$debugLabel] item=${itemView.javaClass.name}, snsInfo=${snsInfo?.javaClass?.name}")
+        }
+        if (snsInfo == null) return
 
         val snsId = (fieldSnsId.field.get(snsInfo) as? Number)?.toLong() ?: return
         val userName = (fieldUserName.field.get(snsInfo) as? String).orEmpty()
@@ -236,6 +247,10 @@ object DisplayDetails : ClickableFeature(), IResolveDex {
             val text = view.text?.toString().orEmpty()
             TIMESTAMP_REGEX.matches(text.trim()) || timeText.isNotEmpty() && text.contains(timeText)
         } as? TextView? ?: return
+        if (debugLabel != null && BuildConfig.DEBUG) {
+            WeLogger.d(TAG, "process[$debugLabel] snsId=$snsId, timeView=${timeTextView.javaClass.name}, " +
+                "text=${timeTextView.text}")
+        }
 
         // The getTimeString hook keeps the time view on the detail text; rebuild already-formatted
         // rows from the cached original relative text so a friend-list toggle (or a template change)
@@ -254,7 +269,14 @@ object DisplayDetails : ClickableFeature(), IResolveDex {
             )
             if (currentText != built) {
                 timeTextView.text = built
+                if (debugLabel != null && BuildConfig.DEBUG) {
+                    WeLogger.d(TAG, "process[$debugLabel] setText snsId=$snsId current=$currentText -> built=$built")
+                }
+            } else if (debugLabel != null && BuildConfig.DEBUG) {
+                WeLogger.d(TAG, "process[$debugLabel] unchanged snsId=$snsId text=$currentText")
             }
+        } else if (debugLabel != null && BuildConfig.DEBUG) {
+            WeLogger.d(TAG, "process[$debugLabel] no original text snsId=$snsId current=$currentText")
         }
 
         if (hideGroupIcon) {
@@ -305,9 +327,14 @@ object DisplayDetails : ClickableFeature(), IResolveDex {
      */
     fun refreshVisibleItems(activity: Activity) {
         val root = activity.rootView
-        val container = root.findViewWhich { it is WxRecyclerView } as? WxRecyclerView ?: return
+        val container = root.findViewWhich { it is WxRecyclerView } as? WxRecyclerView
+        if (BuildConfig.DEBUG) {
+            WeLogger.d(TAG, "refreshVisibleItems: activity=${activity.javaClass.name}, " +
+                "root=${root.javaClass.name}, container=${container?.javaClass?.name}, children=${container?.childCount}")
+        }
+        if (container == null) return
         for (i in 0 until container.childCount) {
-            runCatching { processItemView(container.getChildAt(i)) }
+            runCatching { processItemView(container.getChildAt(i), "refresh#$i") }
                 .onFailure { WeLogger.w(TAG, "refresh item failed", it) }
         }
     }
