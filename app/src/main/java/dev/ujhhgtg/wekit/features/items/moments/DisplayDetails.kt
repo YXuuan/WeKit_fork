@@ -52,6 +52,7 @@ import dev.ujhhgtg.wekit.utils.formatEpoch
 import java.util.Collections
 import java.util.Locale
 import java.util.WeakHashMap
+import java.util.concurrent.ConcurrentHashMap
 
 object DisplayDetails : ClickableFeature(), IResolveDex {
 
@@ -64,6 +65,9 @@ object DisplayDetails : ClickableFeature(), IResolveDex {
 
     /** Roots already carrying our layout listener, so repeated attach attempts stay idempotent. */
     private val attachedRoots: MutableSet<ViewGroup> = Collections.newSetFromMap(WeakHashMap())
+
+    /** Original relative-time text per snsId, so formatted rows can be rebuilt in place. */
+    private val originalTextBySnsId = ConcurrentHashMap<Long, String>()
 
     private var textFormat by prefOption("moments_details_text_format", DEFAULT_TEXT_FORMAT)
     private var timeFormat by prefOption("moments_details_time_format", DEFAULT_TIME_FORMAT)
@@ -105,6 +109,7 @@ object DisplayDetails : ClickableFeature(), IResolveDex {
             val createTime = (fieldCreateTime.field.get(snsInfo) as? Number)?.toInt() ?: 0
             val type = (fieldType.field.get(snsInfo) as? Number)?.toInt() ?: 0
             val originalText = result as? String ?: ""
+            originalTextBySnsId[snsId] = originalText
             result = buildBottomText(snsId, userName, createTime, type, originalText)
         }
     }
@@ -232,9 +237,14 @@ object DisplayDetails : ClickableFeature(), IResolveDex {
             TIMESTAMP_REGEX.matches(text.trim()) || timeText.isNotEmpty() && text.contains(timeText)
         } as? TextView? ?: return
 
-        // The getTimeString hook keeps the time view on the detail text; only fill the bare relative-time gap here.
-        val originalText = timeTextView.text?.toString().orEmpty()
-        if (TIMESTAMP_REGEX.matches(originalText.trim())) {
+        // The getTimeString hook keeps the time view on the detail text; rebuild already-formatted
+        // rows from the cached original relative text so a friend-list toggle (or a template change)
+        // shows up without re-entering the page.
+        val currentText = timeTextView.text?.toString().orEmpty()
+        val bare = TIMESTAMP_REGEX.matches(currentText.trim())
+        if (bare) originalTextBySnsId[snsId] = currentText
+        val originalText = if (bare) currentText else originalTextBySnsId[snsId]
+        if (originalText != null) {
             val built = buildBottomText(
                 snsId = snsId,
                 userName = userName,
@@ -242,7 +252,7 @@ object DisplayDetails : ClickableFeature(), IResolveDex {
                 type = type,
                 originalText = originalText
             )
-            if (originalText != built) {
+            if (currentText != built) {
                 timeTextView.text = built
             }
         }
@@ -296,8 +306,10 @@ object DisplayDetails : ClickableFeature(), IResolveDex {
     fun refreshVisibleItems(activity: Activity) {
         val root = activity.rootView
         val container = root.findViewWhich { it is WxRecyclerView } as? WxRecyclerView ?: return
-        val adapter = container.reflekt().firstMethodOrNull { name = "getAdapter"; parameters() }?.invoke() ?: return
-        adapter.reflekt().firstMethodOrNull { name = "notifyDataSetChanged"; parameters() }?.invoke()
+        for (i in 0 until container.childCount) {
+            runCatching { processItemView(container.getChildAt(i)) }
+                .onFailure { WeLogger.w(TAG, "refresh item failed", it) }
+        }
     }
 
     private val fieldSnsId by dexField {

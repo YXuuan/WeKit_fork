@@ -213,9 +213,12 @@ object WeMomentsContextMenuApi : ApiFeature(), IResolveDex {
         resolveImproveContext(listener)?.let { return it }
 
         val reflected = listener.reflekt()
-        val activity = reflected.firstFieldOrNull {
-            type = Activity::class
-        }?.get() as? Activity ?: return null
+        // The timeline listener keeps its activity either as a concrete Activity subclass or
+        // wrapped in a WeakReference, so an exact-type field match misses it; walk field values.
+        val activity = reflected.fields()
+            .firstNotNullOfOrNull { field ->
+                runCatching { unwrapActivity(field.get()) }.getOrNull()
+            } ?: return null
 
         val timeLineObject = reflected.firstFieldOrNull {
             type = "com.tencent.mm.protocal.protobuf.TimeLineObject"
@@ -230,6 +233,12 @@ object WeMomentsContextMenuApi : ApiFeature(), IResolveDex {
             )
         }
         return MomentsContext(activity, snsInfo, timeLineObject, listener)
+    }
+
+    private fun unwrapActivity(value: Any?): Activity? = when (value) {
+        is Activity -> value
+        is java.lang.ref.WeakReference<*> -> value.get() as? Activity
+        else -> null
     }
 
     private fun resolveImproveContext(listener: Any): MomentsContext? {
