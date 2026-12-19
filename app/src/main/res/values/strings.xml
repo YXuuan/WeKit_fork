@@ -3987,16 +3987,21 @@
         <item quantity="other">%1$d rules</item>
     </plurals>
     <string name="feature_moments_notify_name">Moments notifications</string>
-    <string name="feature_moments_notify_description">Send a system notification when friends on the manual list or members of selected contact tags post new Moments after an auto refresh. Multiple tags are combined as a union; long-pressing to disable a tag member excludes that friend for the current account. Requires Auto refresh. While Moments keyword filter is enabled, blocked content is not notified.</string>
+    <string name="feature_moments_notify_description">Send a system notification when friends on the manual list or members of selected contact tags post new Moments after an auto refresh. Multiple tags are combined as a union. Exclude individual friends per account by long-pressing Disable reminders or in Configure excluded friends. Requires Auto refresh. While Moments keyword filter is enabled, blocked content is not notified.</string>
+    <string name="moments_notify_configure_friends">Configure friends</string>
+    <string name="moments_notify_configure_tags">Configure tags</string>
+    <string name="moments_notify_configure_excluded">Configure excluded friends</string>
     <string name="moments_notify_select_friends">Select friends</string>
     <string name="moments_notify_no_friends_hint">No friends selected</string>
+    <string name="moments_notify_selected_summary">%1$d friends selected</string>
     <string name="moments_notify_select_tags">Select contact tags</string>
-    <string name="moments_notify_pick_tags_button">Pick tags</string>
     <string name="moments_notify_no_tags_selected">No tags selected</string>
     <string name="moments_notify_tags_selected_summary">%1$d tags selected</string>
     <string name="moments_notify_no_tags_hint">No contact tags found in WeChat</string>
-    <string name="moments_notify_selected_summary">%1$d friends selected</string>
-    <string name="moments_notify_pick_button">Pick friends</string>
+    <string name="moments_notify_select_excluded">Select friends to exclude</string>
+    <string name="moments_notify_no_excluded_hint">No friends excluded</string>
+    <string name="moments_notify_excluded_summary">%1$d friends excluded</string>
+    <string name="moments_notify_excluded_empty_hint">No friends available to exclude. Configure friends or contact tags first.</string>
     <string name="moments_notify_body_single">Friend %1$s posted a new Moment</string>
     <string name="moments_notify_body_multi">Friends %1$s posted new Moments</string>
     <string name="moments_notify_menu_enable">Enable reminders</string>

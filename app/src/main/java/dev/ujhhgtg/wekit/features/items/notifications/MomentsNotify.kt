@@ -11,13 +11,15 @@ import android.os.SystemClock
 import android.util.TypedValue
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -30,10 +32,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.getSystemService
+import com.composables.icons.materialsymbols.MaterialSymbols
+import com.composables.icons.materialsymbols.outlined.Chevron_right
 import dev.ujhhgtg.wekit.BuildConfig
 import dev.ujhhgtg.wekit.R
 import dev.ujhhgtg.wekit.features.api.core.WeApi
@@ -52,8 +54,10 @@ import dev.ujhhgtg.wekit.data.KvStore
 import dev.ujhhgtg.wekit.i18n.LocalWeKitLocalizedContext
 import dev.ujhhgtg.wekit.loader.utils.ResourcesInjector
 import dev.ujhhgtg.wekit.ui.content.AlertDialogContent
-import dev.ujhhgtg.wekit.ui.content.contacts.ContactsSelectorScreen
+import dev.ujhhgtg.wekit.ui.content.contacts.ContactsSelector
 import dev.ujhhgtg.wekit.ui.content.TextButton
+import dev.ujhhgtg.wekit.ui.content.m3.BaseWidget
+import dev.ujhhgtg.wekit.ui.content.m3.SegmentedColumn
 import dev.ujhhgtg.wekit.ui.utils.StarIcon
 import dev.ujhhgtg.wekit.ui.utils.showComposeDialog
 import dev.ujhhgtg.wekit.utils.HostInfo
@@ -249,6 +253,11 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
     private fun saveSelectedTagIds(account: String, ids: Set<Int>) {
         if (account.isEmpty()) return
         KvStore.putStringSet(TAGS_KEY_PREFIX + account, ids.mapTo(LinkedHashSet()) { it.toString() })
+    }
+
+    private fun loadExcludedWxIds(account: String): Set<String> {
+        if (account.isEmpty()) return emptySet()
+        return KvStore.getStringSetOrDef(EXCLUDED_KEY_PREFIX + account, emptySet())
     }
 
     /**
@@ -726,94 +735,242 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
 
     override fun onClick(context: ComponentActivity) {
         showComposeDialog(context) {
-            var pickerOpen by remember { mutableStateOf(false) }
-            var tagsPickerOpen by remember { mutableStateOf(false) }
             val account = remember { WeApi.selfWxId }
             var friends by remember { mutableStateOf(KvStore.getStringSetOrDef(FRIENDS_KEY, emptySet())) }
             var selectedTagIds by remember { mutableStateOf(loadSelectedTagIds(account)) }
+            var excludedIds by remember { mutableStateOf(loadExcludedWxIds(account)) }
             val localizedContext by rememberUpdatedState(LocalWeKitLocalizedContext.current)
-            when {
-                pickerOpen -> {
-                    Dialog(
-                        onDismissRequest = { pickerOpen = false },
-                        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
-                    ) {
-                        ContactsSelectorScreen(
-                            title = stringResource(R.string.moments_notify_select_friends),
-                            contacts = rememberFriends(),
-                            selectedWxIds = friends,
-                            onSelectionChange = { friends = it },
-                            onBack = { pickerOpen = false },
-                            onConfirm = {
-                                pickerOpen = false
-                            },
-                        )
+            val notifySaved = { showToast(localizedContext.getString(R.string.settings_saved)) }
+            AlertDialogContent(
+                title = { Text(stringResource(R.string.feature_moments_notify_name)) },
+                text = {
+                    SegmentedColumn(contentPadding = PaddingValues(0.dp)) {
+                        item {
+                            SettingsRow(
+                                title = stringResource(R.string.moments_notify_configure_friends),
+                                description = if (friends.isEmpty()) {
+                                    stringResource(R.string.moments_notify_no_friends_hint)
+                                } else {
+                                    stringResource(R.string.moments_notify_selected_summary, friends.size)
+                                },
+                                onClick = {
+                                    showComposeDialog(context) {
+                                        FriendsPickerDialog(
+                                            selectedWxIds = friends,
+                                            onDismiss = onDismiss,
+                                            onConfirm = { selected ->
+                                                val added = selected - friends
+                                                val nextExcluded = if (added.isEmpty()) excludedIds else excludedIds - added
+                                                friends = selected
+                                                excludedIds = nextExcluded
+                                                persistNotifySettings(account, selected, selectedTagIds, nextExcluded)
+                                                notifySaved()
+                                                onDismiss()
+                                            },
+                                        )
+                                    }
+                                },
+                            )
+                        }
+                        item {
+                            SettingsRow(
+                                title = stringResource(R.string.moments_notify_configure_tags),
+                                description = if (selectedTagIds.isEmpty()) {
+                                    stringResource(R.string.moments_notify_no_tags_selected)
+                                } else {
+                                    stringResource(R.string.moments_notify_tags_selected_summary, selectedTagIds.size)
+                                },
+                                onClick = {
+                                    showComposeDialog(context) {
+                                        TagSelectorDialog(
+                                            initialSelectedIds = selectedTagIds,
+                                            onDismiss = onDismiss,
+                                            onConfirm = { selected ->
+                                                selectedTagIds = selected
+                                                persistNotifySettings(account, friends, selected, excludedIds)
+                                                notifySaved()
+                                                onDismiss()
+                                            },
+                                        )
+                                    }
+                                },
+                            )
+                        }
+                        item {
+                            SettingsRow(
+                                title = stringResource(R.string.moments_notify_configure_excluded),
+                                description = if (excludedIds.isEmpty()) {
+                                    stringResource(R.string.moments_notify_no_excluded_hint)
+                                } else {
+                                    stringResource(R.string.moments_notify_excluded_summary, excludedIds.size)
+                                },
+                                onClick = {
+                                    showComposeDialog(context) {
+                                        ExcludedFriendsDialog(
+                                            friends = friends,
+                                            selectedTagIds = selectedTagIds,
+                                            excludedWxIds = excludedIds,
+                                            onDismiss = onDismiss,
+                                            onConfirm = { selected ->
+                                                excludedIds = selected
+                                                persistNotifySettings(account, friends, selectedTagIds, selected)
+                                                notifySaved()
+                                                onDismiss()
+                                            },
+                                        )
+                                    }
+                                },
+                            )
+                        }
+                    }
+                },
+                dismissButton = {
+                    TextButton(onDismiss) { Text(stringResource(R.string.dialog_close)) }
+                },
+            )
+        }
+    }
+    }
+
+    @Composable
+    private fun SettingsRow(
+        title: String,
+        description: String,
+        onClick: () -> Unit,
+    ) {
+        BaseWidget(
+            title = title,
+            description = description,
+            onClick = onClick,
+            trailingContent = {
+                Icon(
+                    MaterialSymbols.Outlined.Chevron_right,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            },
+        )
+    }
+
+    private fun persistNotifySettings(
+        account: String,
+        friends: Set<String>,
+        tagIds: Set<Int>,
+        excluded: Set<String>,
+    ) {
+        synchronized(scopeLock) {
+            scopeGeneration++
+            KvStore.putStringSet(FRIENDS_KEY, friends)
+            saveSelectedTagIds(account, tagIds)
+            if (account.isNotEmpty()) KvStore.putStringSet(EXCLUDED_KEY_PREFIX + account, excluded)
+        }
+        rebuildScopeAsync()
+    }
+
+    @Composable
+    private fun FriendsPickerDialog(
+        selectedWxIds: Set<String>,
+        onDismiss: () -> Unit,
+        onConfirm: (Set<String>) -> Unit,
+    ) {
+        val contacts = rememberFriends()
+        if (contacts == null) {
+            AlertDialogContent(
+                title = { Text(stringResource(R.string.moments_notify_select_friends)) },
+                text = { Text("…") },
+                dismissButton = {
+                    TextButton(onClick = onDismiss) {
+                        Text(stringResource(R.string.dialog_cancel))
+                    }
+                },
+            )
+        } else {
+            ContactsSelector(
+                title = stringResource(R.string.moments_notify_select_friends),
+                contacts = contacts,
+                initialSelectedWxIds = selectedWxIds,
+                onDismiss = onDismiss,
+                onConfirm = onConfirm,
+            )
+        }
+    }
+
+    private data class ExcludedPickerData(
+        val contacts: List<IWeContact>,
+        val selectedWxIds: Set<String>,
+    )
+
+    @Composable
+    private fun ExcludedFriendsDialog(
+        friends: Set<String>,
+        selectedTagIds: Set<Int>,
+        excludedWxIds: Set<String>,
+        onDismiss: () -> Unit,
+        onConfirm: (Set<String>) -> Unit,
+    ) {
+        val allFriends = rememberFriends()
+        var pickerData by remember { mutableStateOf<ExcludedPickerData?>(null) }
+        LaunchedEffect(allFriends, friends, selectedTagIds) {
+            val contacts = allFriends ?: return@LaunchedEffect
+            val candidateIds = withContext(Dispatchers.IO) {
+                val ids = LinkedHashSet<String>(friends)
+                if (selectedTagIds.isNotEmpty()) {
+                    if (WeDatabaseApi.isReady) {
+                        ids += resolveTagMembers(selectedTagIds)
+                    } else {
+                        // Tag members cannot be resolved yet; keep existing exclusions visible
+                        // so confirming the picker does not silently discard them.
+                        ids += excludedWxIds
                     }
                 }
-                tagsPickerOpen -> {
-                    TagSelectorDialog(
-                        selectedIds = selectedTagIds,
-                        onSelectionChange = { selectedTagIds = it },
-                        onDone = { tagsPickerOpen = false },
-                    )
-                }
-                else -> {
-                    AlertDialogContent(
-                        title = { Text(stringResource(R.string.feature_moments_notify_name)) },
-                        text = {
-                            Column {
-                                Text(
-                                    if (friends.isEmpty()) {
-                                        stringResource(R.string.moments_notify_no_friends_hint)
-                                    } else {
-                                        stringResource(R.string.moments_notify_selected_summary, friends.size)
-                                    }
-                                )
-                                Text(
-                                    if (selectedTagIds.isEmpty()) {
-                                        stringResource(R.string.moments_notify_no_tags_selected)
-                                    } else {
-                                        stringResource(R.string.moments_notify_tags_selected_summary, selectedTagIds.size)
-                                    }
-                                )
-                            }
-                        },
-                        confirmButton = {
-                            TextButton(onClick = { pickerOpen = true }) {
-                                Text(stringResource(R.string.moments_notify_pick_button))
-                            }
-                            TextButton(onClick = { tagsPickerOpen = true }) {
-                                Text(stringResource(R.string.moments_notify_pick_tags_button))
-                            }
-                        },
-                        dismissButton = {
-                            TextButton(onClick = {
-                                synchronized(scopeLock) { scopeGeneration++ }
-                                KvStore.putStringSet(FRIENDS_KEY, friends)
-                                saveSelectedTagIds(account, selectedTagIds)
-                                showToast(localizedContext.getString(R.string.settings_saved))
-                                rebuildScopeAsync()
-                                onDismiss()
-                            }) {
-                                Text(stringResource(R.string.action_save))
-                            }
-                        },
-                    )
-                }
+                ids
             }
+            pickerData = ExcludedPickerData(
+                contacts = contacts.filter { it.wxId in candidateIds },
+                selectedWxIds = excludedWxIds.filterTo(LinkedHashSet()) { it in candidateIds },
+            )
+        }
+        val data = pickerData
+        when {
+            data == null -> AlertDialogContent(
+                title = { Text(stringResource(R.string.moments_notify_configure_excluded)) },
+                text = { Text("…") },
+                dismissButton = {
+                    TextButton(onClick = onDismiss) {
+                        Text(stringResource(R.string.dialog_cancel))
+                    }
+                },
+            )
+            data.contacts.isEmpty() -> AlertDialogContent(
+                title = { Text(stringResource(R.string.moments_notify_configure_excluded)) },
+                text = { Text(stringResource(R.string.moments_notify_excluded_empty_hint)) },
+                dismissButton = {
+                    TextButton(onClick = onDismiss) {
+                        Text(stringResource(R.string.dialog_close))
+                    }
+                },
+            )
+            else -> ContactsSelector(
+                title = stringResource(R.string.moments_notify_select_excluded),
+                contacts = data.contacts,
+                initialSelectedWxIds = data.selectedWxIds,
+                onDismiss = onDismiss,
+                onConfirm = onConfirm,
+            )
         }
     }
 
     /**
-     * Multi-select picker over WeChat's contact labels. Selections update the parent dialog
-     * state live; the main dialog only persists them on its Save button, like the friend list.
+     * Multi-select picker over WeChat's contact labels. The draft selection lives here; confirming
+     * persists it, while dismissing discards the draft.
      */
     @Composable
     private fun TagSelectorDialog(
-        selectedIds: Set<Int>,
-        onSelectionChange: (Set<Int>) -> Unit,
-        onDone: () -> Unit,
+        initialSelectedIds: Set<Int>,
+        onDismiss: () -> Unit,
+        onConfirm: (Set<Int>) -> Unit,
     ) {
+        var selectedIds by remember { mutableStateOf(initialSelectedIds) }
         var labels by remember { mutableStateOf<List<WeContactLabelApi.ContactLabel>?>(null) }
         LaunchedEffect(Unit) {
             val loaded = withContext(Dispatchers.IO) {
@@ -823,7 +980,7 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
             if (loaded.isNotEmpty()) {
                 // Labels deleted in WeChat can no longer be toggled off; drop stale selections.
                 val validIds = loaded.mapTo(LinkedHashSet()) { it.labelId }
-                onSelectionChange(selectedIds.filterTo(LinkedHashSet()) { it in validIds })
+                selectedIds = selectedIds.filterTo(LinkedHashSet()) { it in validIds }
             }
         }
         AlertDialogContent(
@@ -838,9 +995,7 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
                             val checked = label.labelId in selectedIds
                             Row(
                                 modifier = Modifier.fillMaxWidth().clickable {
-                                    onSelectionChange(
-                                        if (checked) selectedIds - label.labelId else selectedIds + label.labelId
-                                    )
+                                    selectedIds = if (checked) selectedIds - label.labelId else selectedIds + label.labelId
                                 },
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -852,12 +1007,12 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
                 }
             },
             confirmButton = {
-                TextButton(onClick = onDone) {
+                TextButton(onClick = { onConfirm(selectedIds) }) {
                     Text(stringResource(R.string.action_done))
                 }
             },
             dismissButton = {
-                TextButton(onClick = onDone) {
+                TextButton(onClick = onDismiss) {
                     Text(stringResource(R.string.action_back))
                 }
             },

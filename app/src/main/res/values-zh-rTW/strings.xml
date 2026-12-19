@@ -3982,16 +3982,21 @@
         <item quantity="other">%1$d 項</item>
     </plurals>
     <string name="feature_moments_notify_name">朋友圈通知</string>
-    <string name="feature_moments_notify_description">自動刷新完成後，手動好友名單中的好友或所選聯絡人標籤內的成員發布新朋友圈時發送系統通知。多個標籤取並集；長按「關閉提醒」可單獨排除該好友（按帳號儲存）。需先開啟「自動刷新」。</string>
+    <string name="feature_moments_notify_description">自動刷新完成後，手動好友名單中的好友或所選聯絡人標籤內的成員發布新朋友圈時發送系統通知。多個標籤取並集；長按「關閉提醒」或在「配置排除好友」中可單獨排除該好友（按帳號儲存）。需先開啟「自動刷新」。</string>
+    <string name="moments_notify_configure_friends">配置好友</string>
+    <string name="moments_notify_configure_tags">配置標籤</string>
+    <string name="moments_notify_configure_excluded">配置排除好友</string>
     <string name="moments_notify_select_friends">選擇好友</string>
     <string name="moments_notify_no_friends_hint">未選擇好友</string>
+    <string name="moments_notify_selected_summary">已選擇 %1$d 位好友</string>
     <string name="moments_notify_select_tags">選擇聯絡人標籤</string>
-    <string name="moments_notify_pick_tags_button">選擇標籤</string>
     <string name="moments_notify_no_tags_selected">未選擇標籤</string>
     <string name="moments_notify_tags_selected_summary">已選擇 %1$d 個標籤</string>
     <string name="moments_notify_no_tags_hint">微信中還沒有聯絡人標籤</string>
-    <string name="moments_notify_selected_summary">已選擇 %1$d 位好友</string>
-    <string name="moments_notify_pick_button">選擇好友</string>
+    <string name="moments_notify_select_excluded">選擇要排除的好友</string>
+    <string name="moments_notify_no_excluded_hint">未排除好友</string>
+    <string name="moments_notify_excluded_summary">已排除 %1$d 位好友</string>
+    <string name="moments_notify_excluded_empty_hint">暫無可排除的好友，請先配置好友或聯絡人標籤</string>
     <string name="moments_notify_body_single">好友 %1$s 發布了新朋友圈</string>
     <string name="moments_notify_body_multi">好友 %1$s 發布了新朋友圈</string>
     <string name="feature_moments_keyword_filter_name">朋友圈關鍵詞屏蔽</string>
