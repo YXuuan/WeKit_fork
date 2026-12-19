@@ -44,9 +44,6 @@ object MomentsKeywordFilter : ClickableFeature(), WeDatabaseListenerApi.IQueryLi
     private const val FILTER_MARKER = "/*wekit_moments_keyword*/"
     private const val TAG = "MomentsKeywordFilter"
 
-    /** TimeLineObject protobuf field carrying the Moments text (SnsInfo.content blob). */
-    private const val CONTENT_DESC_FIELD = 5
-
     /** Classic SnsInfo query and the SQL-builder (Improve timeline) form. */
     private val sourceTypeMarkerRegex = Regex(
         """\(\s*(?:\w+\.)?sourceType\s*&\s*2\s*\)\s*(?:!=|<>)\s*0|\(\s*(?:\w+\.)?sourceType\s*&\s*2\s*(?:!=|<>)\s*0\s*\)""",
@@ -149,65 +146,15 @@ object MomentsKeywordFilter : ClickableFeature(), WeDatabaseListenerApi.IQueryLi
     }
 
     /**
-     * Whether [owner]'s Moments text (extracted from the SnsInfo.content protobuf blob) is hidden
-     * by the keyword rules, using the same GLOBAL → CONTACT overlay and active/keyword gating as
-     * the feed rewrite. Feature switch off means no filtering (reminder consumers treat this as
-     * "rules only apply while the filter feature runs").
+     * SQL boolean condition the feed rewrite appends (true = row stays visible), or null when
+     * this feature is off or no rule is active. Consumers that must agree with feed visibility
+     * (MomentsNotify) evaluate this same condition on the row instead of re-checking the text
+     * themselves: the feed matches the whole SnsInfo.content protobuf blob, so a separate text
+     * parser can disagree (for example a keyword that only occurs in a link card title).
      */
-    fun isContentHidden(owner: String, contentBlob: ByteArray?): Boolean {
-        if (!isEnabled) return false
-        if (contentBlob == null || contentBlob.isEmpty()) return false
-        val text = decodeContentDesc(contentBlob) ?: return false
-        val rules = MomentsKeywordFilterAutomation.store.snapshot().resolve(owner)
-        if (!rules[MomentsKeywordFilterAutomation.active].enabled) return false
-        val rule = rules[MomentsKeywordFilterAutomation.keyword]
-        if (!rule.enabled) return false
-        val keywords = rule.strings.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        if (keywords.isEmpty()) return false
-        return when (rule.mode) {
-            AutomationKeywordMode.STRING_LIST -> keywords.any { text.contains(it, rule.ignoreCase) }
-            AutomationKeywordMode.EXACT -> keywords.any { text.equals(it, rule.ignoreCase) }
-            // Same as the feed rewrite: regex is not offered by the moments keyword editor.
-            AutomationKeywordMode.REGEX -> false
-        }
-    }
-
-    /** Extracts the contentDesc string (field 5) from the SnsInfo.content protobuf blob. */
-    private fun decodeContentDesc(blob: ByteArray): String? {
-        var i = 0
-        fun varint(): Int {
-            var result = 0
-            var shift = 0
-            while (i < blob.size) {
-                val b = blob[i++].toInt() and 0xFF
-                result = result or ((b and 0x7F) shl shift)
-                if (b and 0x80 == 0) return result
-                shift += 7
-            }
-            throw IndexOutOfBoundsException("truncated varint at $i")
-        }
-        return try {
-            while (i < blob.size) {
-                val tag = varint()
-                when (tag and 0x7) {
-                    0 -> varint()
-                    1 -> i += 8
-                    2 -> {
-                        val len = varint()
-                        if (tag ushr 3 == CONTENT_DESC_FIELD && i + len <= blob.size) {
-                            return String(blob, i, len, Charsets.UTF_8)
-                        }
-                        i += len
-                    }
-                    5 -> i += 4
-                    else -> return null
-                }
-            }
-            null
-        } catch (e: IndexOutOfBoundsException) {
-            if (BuildConfig.DEBUG) WeLogger.d(TAG, "decodeContentDesc: malformed blob len=${blob.size}")
-            null
-        }
+    fun feedVisibilityCondition(): String? {
+        if (!isEnabled) return null
+        return conditionFor(MomentsKeywordFilterAutomation.store.snapshot())
     }
 
     private fun rewriteSql(sql: String): String? {

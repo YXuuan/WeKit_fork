@@ -247,8 +247,18 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
     }
 
     private fun scanAndNotify(friends: Set<String>, watermarkSeconds: Long, account: String) {
+        // Evaluated with the keyword filter's own SQL condition (the one appended to feed queries)
+        // so a row hidden from the feed is always skipped here too. The flag is a computed column
+        // instead of a WHERE clause: hidden rows must still be scanned so the watermark advances
+        // past them, and no dedup record is consumed.
+        val keywordCondition = MomentsKeywordFilter.feedVisibilityCondition()
+        val keywordHiddenColumn = if (keywordCondition != null) {
+            ", CASE WHEN ($keywordCondition) THEN 0 ELSE 1 END AS keyword_hidden"
+        } else {
+            ""
+        }
         val sql = """
-            SELECT snsId, userName, createTime, content
+            SELECT snsId, userName, createTime, content$keywordHiddenColumn
             FROM SnsInfo
             WHERE snsId != 0
               AND createTime > ?
@@ -289,12 +299,12 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
                 }
                 if (owner.isEmpty() || owner == WeApi.selfWxId) continue
                 if (owner !in friends) continue
-                // Moments blocked by the keyword rules are skipped entirely: no dedup record
-                // is consumed and the watermark still advances past them, so they never notify
-                // even if the keywords are relaxed later.
-                if (MomentsKeywordFilter.isContentHidden(owner, cursor.getBlob(3))) {
+                // Moments hidden from the feed by the keyword rules are skipped entirely: no dedup
+                // record is consumed and the watermark still advances past them, so they never
+                // notify even if the keywords are relaxed later.
+                if (keywordCondition != null && cursor.getInt(4) != 0) {
                     if (BuildConfig.DEBUG) {
-                        WeLogger.d(TAG, "scan row[$scanned]: blocked by keyword rules, owner=$owner snsId=$snsId")
+                        WeLogger.d(TAG, "scan row[$scanned]: hidden from feed by keyword rules, owner=$owner snsId=$snsId")
                     }
                     continue
                 }
