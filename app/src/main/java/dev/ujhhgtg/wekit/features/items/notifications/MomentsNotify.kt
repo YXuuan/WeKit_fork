@@ -830,7 +830,6 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
             )
         }
     }
-    }
 
     @Composable
     private fun SettingsRow(
