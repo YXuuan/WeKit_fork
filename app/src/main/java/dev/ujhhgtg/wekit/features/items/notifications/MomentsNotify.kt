@@ -7,8 +7,17 @@ import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.SystemClock
 import android.util.TypedValue
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -17,7 +26,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.app.NotificationManagerCompat
@@ -25,6 +37,7 @@ import androidx.core.content.getSystemService
 import dev.ujhhgtg.wekit.BuildConfig
 import dev.ujhhgtg.wekit.R
 import dev.ujhhgtg.wekit.features.api.core.WeApi
+import dev.ujhhgtg.wekit.features.api.core.WeContactLabelApi
 import dev.ujhhgtg.wekit.features.api.core.WeDatabaseApi
 import dev.ujhhgtg.wekit.features.api.core.models.IWeContact
 import dev.ujhhgtg.wekit.features.api.ui.WeMomentsApi
@@ -72,13 +85,36 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
     private const val TAG = "MomentsNotify"
     private const val CHANNEL_ID = "wekit_moments_notify"
     private const val FRIENDS_KEY = "moments_notify_friends"
+    private const val TAGS_KEY_PREFIX = "moments_notify_tags_"
+    private const val EXCLUDED_KEY_PREFIX = "moments_notify_excluded_"
     private const val WATERMARK_KEY_PREFIX = "moments_notify_watermark_"
     private const val NOTIFIED_KEY = "moments_notify_notified"
     private const val MAX_NOTIFIED_IDS = 2000
     private const val MENU_ENABLE_ID = 777026
     private const val MENU_DISABLE_ID = 777027
+    private const val SCOPE_REBUILD_RETRY_MS = 30_000L
 
     private val notifiedIds = ConcurrentHashMap.newKeySet<String>()
+
+    /**
+     * Effective notify scope for one account, resolved once per AutoRefresh cycle so
+     * [isNotifyFriend] (called for every Moments row and menu entry) stays an in-memory lookup.
+     */
+    private class NotifyScope(
+        val account: String,
+        val tagMembers: Set<String>,
+        val effective: Set<String>,
+        val excluded: Set<String>,
+        val excludedPruned: Boolean,
+    )
+
+    @Volatile
+    private var scope: NotifyScope? = null
+    private val scopeLock = Any()
+    private var scopeGeneration = 0L
+    private var scopeRebuildPending = false
+    private var scopeRebuildQueued = false
+    private var lastLazyRebuildAt = 0L
 
     init {
         // The Moments avatar long-press menu stays available even when this feature is switched
@@ -119,25 +155,214 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
     override fun onEnable() {
         AutoRefresh.addListener(this)
         ensureWatermark()
+        rebuildScopeAsync()
     }
 
     override fun onDisable() {
         AutoRefresh.removeListener(this)
     }
 
-    /** Whether [wxid] is on the Moments-notification friend list. */
-    fun isNotifyFriend(wxid: String): Boolean =
-        wxid.isNotEmpty() && wxid in KvStore.getStringSetOrDef(FRIENDS_KEY, emptySet())
+    /** Whether [wxid] is on the effective Moments-notification list. */
+    fun isNotifyFriend(wxid: String): Boolean {
+        if (wxid.isEmpty()) return false
+        val account = WeApi.selfWxId
+        val current = scope
+        if (current != null && current.account == account) return wxid in current.effective
+        // Before the background resolution for this account finishes (first enable or right
+        // after switching accounts), honour the manual list immediately; tag members join once
+        // the resolved scope is published. A throttled background resolve makes the new
+        // account's tag members appear without waiting for the next AutoRefresh cycle.
+        if (WeDatabaseApi.isReady) maybeRebuildScopeForCurrentAccount(account)
+        if (wxid !in KvStore.getStringSetOrDef(FRIENDS_KEY, emptySet())) return false
+        if (account.isEmpty()) return true
+        return wxid !in KvStore.getStringSetOrDef(EXCLUDED_KEY_PREFIX + account, emptySet())
+    }
 
-    /** Adds [wxid] to / removes it from the friend list; safe to call with the feature off. */
+    /** Rate-limited rebuild for UI callers (isNotifyFriend), so a missing scope never storms. */
+    private fun maybeRebuildScopeForCurrentAccount(account: String) {
+        if (account.isEmpty()) return
+        val now = SystemClock.elapsedRealtime()
+        val request = synchronized(scopeLock) {
+            if (scope?.account == account || now - lastLazyRebuildAt < SCOPE_REBUILD_RETRY_MS) {
+                false
+            } else {
+                lastLazyRebuildAt = now
+                true
+            }
+        }
+        if (request) rebuildScopeAsync()
+    }
+
+    /**
+     * Long-press menu toggle; safe to call with the feature off. Enabling adds [wxid] to the
+     * manual list and clears any single-friend exclusion. Disabling removes it from the manual
+     * list and records a per-account exclusion, which is what hides a member of a selected tag
+     * without editing the tag itself in WeChat.
+     */
     fun setNotifyFriend(wxid: String, enabled: Boolean) {
         if (wxid.isEmpty()) return
-        val updated = KvStore.getStringSetOrDef(FRIENDS_KEY, emptySet()).let {
-            if (enabled) it + wxid else it - wxid
+        val account = WeApi.selfWxId
+        var needsRebuild = false
+        synchronized(scopeLock) {
+            scopeGeneration++
+            val manual = KvStore.getStringSetOrDef(FRIENDS_KEY, emptySet())
+            val updatedManual = if (enabled) manual + wxid else manual - wxid
+            KvStore.putStringSet(FRIENDS_KEY, updatedManual)
+            var updatedExcluded = emptySet<String>()
+            if (account.isNotEmpty()) {
+                val excludedKey = EXCLUDED_KEY_PREFIX + account
+                val excluded = KvStore.getStringSetOrDef(excludedKey, emptySet())
+                val proposed = if (enabled) excluded - wxid else excluded + wxid
+                val current = scope
+                if (current != null && current.account == account) {
+                    // Exclusions only matter while the friend would otherwise notify (manual list
+                    // or a selected tag); drop entries that no longer override anything.
+                    val relevant = updatedManual + current.tagMembers
+                    updatedExcluded = proposed intersect relevant
+                    scope = NotifyScope(account, current.tagMembers, relevant - updatedExcluded, updatedExcluded, false)
+                } else {
+                    updatedExcluded = proposed
+                    needsRebuild = true
+                }
+                if (updatedExcluded != excluded) KvStore.putStringSet(excludedKey, updatedExcluded)
+            } else {
+                needsRebuild = true
+            }
+            if (BuildConfig.DEBUG) {
+                val current = scope
+                WeLogger.i(
+                    TAG,
+                    "setNotifyFriend: wxid=$wxid enabled=$enabled manual=${updatedManual.size} excluded=${updatedExcluded.size} " +
+                        "effective=${current?.takeIf { it.account == account }?.effective?.size ?: -1}"
+                )
+            }
         }
-        KvStore.putStringSet(FRIENDS_KEY, updated)
+        if (needsRebuild) rebuildScopeAsync()
+    }
+
+    private fun loadSelectedTagIds(account: String): Set<Int> {
+        if (account.isEmpty()) return emptySet()
+        return KvStore.getStringSetOrDef(TAGS_KEY_PREFIX + account, emptySet())
+            .mapNotNullTo(LinkedHashSet()) { it.toIntOrNull() }
+    }
+
+    private fun saveSelectedTagIds(account: String, ids: Set<Int>) {
+        if (account.isEmpty()) return
+        KvStore.putStringSet(TAGS_KEY_PREFIX + account, ids.mapTo(LinkedHashSet()) { it.toString() })
+    }
+
+    /**
+     * Resolves the selected tags to friend accounts once. Tag membership comes from rcontact
+     * (contactLabelIds), filtered with the same friend predicate as WeDatabaseApi.getFriends()
+     * so non-friend rows that can carry labels are never treated as friends. Multiple labels are
+     * a union via the OR of the per-label conditions.
+     */
+    private fun resolveTagMembers(labelIds: Set<Int>): Set<String> {
+        if (labelIds.isEmpty()) return emptySet()
+        val labelConditions = labelIds.joinToString(" OR ") {
+            "',' || r.contactLabelIds || ',' LIKE '%,$it,%'"
+        }
+        val sql = """
+            SELECT DISTINCT r.username
+            FROM rcontact r
+            WHERE r.encryptUsername != ''
+              AND r.verifyFlag = 0
+              AND (r.type & 1) != 0
+              AND (r.type & 8) = 0
+              AND (r.type & 32) = 0
+              AND ($labelConditions)
+        """.trimIndent()
+        val members = LinkedHashSet<String>()
+        WeDatabaseApi.rawQuery(sql).use { cursor ->
+            while (cursor.moveToNext()) {
+                val username = cursor.getString(0).orEmpty()
+                if (username.isNotEmpty()) members.add(username)
+            }
+        }
+        return members
+    }
+
+    /**
+     * Reads the manual list, selected tags and exclusions and resolves the effective set.
+     * Runs off the main thread: the tag query is one rcontact scan per call, executed once per
+     * AutoRefresh cycle (and after settings/menu changes), never from isNotifyFriend.
+     * Returns null when tag resolution is required but the WeChat database is not ready yet.
+     */
+    private fun resolveScope(account: String): NotifyScope? {
+        val manual = KvStore.getStringSetOrDef(FRIENDS_KEY, emptySet())
+        val labelIds = loadSelectedTagIds(account)
+        if (labelIds.isNotEmpty() && !WeDatabaseApi.isReady) return null
+        val tagMembers = resolveTagMembers(labelIds)
+        val excludedKey = EXCLUDED_KEY_PREFIX + account
+        val excluded = KvStore.getStringSetOrDef(excludedKey, emptySet())
+        val relevant = manual + tagMembers
+        val activeExcluded = excluded intersect relevant
+        return NotifyScope(
+            account = account,
+            tagMembers = tagMembers,
+            effective = relevant - activeExcluded,
+            excluded = activeExcluded,
+            excludedPruned = activeExcluded.size != excluded.size,
+        )
+    }
+
+    private fun publishScope(resolved: NotifyScope, generation: Long) {
+        synchronized(scopeLock) {
+            if (generation != scopeGeneration) return
+            if (resolved.excludedPruned) {
+                KvStore.putStringSet(EXCLUDED_KEY_PREFIX + resolved.account, resolved.excluded)
+            }
+            scope = resolved
+        }
         if (BuildConfig.DEBUG) {
-            WeLogger.i(TAG, "setNotifyFriend: wxid=$wxid enabled=$enabled size=${updated.size}")
+            WeLogger.i(
+                TAG,
+                "scope resolved: account=${resolved.account} tagMembers=${resolved.tagMembers.size} " +
+                    "excluded=${resolved.excluded.size} effective=${resolved.effective.size}"
+            )
+        }
+    }
+
+    private fun rebuildScopeAsync() {
+        synchronized(scopeLock) {
+            if (scopeRebuildPending) {
+                // A save/toggle landed while a resolve was in flight; the running worker
+                // must resolve once more or its generation check would discard the result.
+                scopeRebuildQueued = true
+                return
+            }
+            scopeRebuildPending = true
+        }
+        thread(name = "MomentsNotifyScope") { rebuildScopeWorker() }
+    }
+
+    private fun rebuildScopeWorker() {
+        var pending = true
+        try {
+            while (pending) {
+                synchronized(scopeLock) { scopeRebuildQueued = false }
+                runCatching {
+                    val account = WeApi.selfWxId
+                    if (account.isEmpty()) return@runCatching
+                    val generation = synchronized(scopeLock) { scopeGeneration }
+                    val resolved = resolveScope(account)
+                    if (resolved == null) {
+                        if (BuildConfig.DEBUG) WeLogger.d(TAG, "scope resolve skipped: database not ready")
+                    } else {
+                        publishScope(resolved, generation)
+                    }
+                }.onFailure { WeLogger.w(TAG, "moments notify scope resolution failed", it) }
+                synchronized(scopeLock) {
+                    if (!scopeRebuildQueued) {
+                        scopeRebuildPending = false
+                        pending = false
+                    }
+                }
+            }
+        } finally {
+            if (pending) {
+                synchronized(scopeLock) { scopeRebuildPending = false }
+            }
         }
     }
 
@@ -199,11 +424,6 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
     }
 
     override fun onRefresh() {
-        val friends = KvStore.getStringSetOrDef(FRIENDS_KEY, emptySet())
-        if (friends.isEmpty()) {
-            if (BuildConfig.DEBUG) WeLogger.d(TAG, "onRefresh skipped: no friends selected")
-            return
-        }
         if (!AutoRefresh.isEnabled) {
             if (BuildConfig.DEBUG) WeLogger.d(TAG, "onRefresh skipped: AutoRefresh disabled")
             return
@@ -213,23 +433,40 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
             if (BuildConfig.DEBUG) WeLogger.d(TAG, "onRefresh skipped: self wxid empty")
             return
         }
+        // Also covers switching accounts inside a running process: the new account gets its
+        // watermark now instead of backfilling history from the previous account's schedule.
+        ensureWatermark()
         val watermark = KvStore.getLongOrDef(WATERMARK_KEY_PREFIX + account, 0L)
         if (watermark <= 0L) {
             if (BuildConfig.DEBUG) WeLogger.d(TAG, "onRefresh skipped: watermark not initialized ($watermark)")
             return
         }
+        val manualFriends = KvStore.getStringSetOrDef(FRIENDS_KEY, emptySet())
+        val labelIds = loadSelectedTagIds(account)
+        if (manualFriends.isEmpty() && labelIds.isEmpty()) {
+            if (BuildConfig.DEBUG) WeLogger.d(TAG, "onRefresh skipped: no friends or tags selected")
+            return
+        }
         if (BuildConfig.DEBUG) {
             WeLogger.i(
                 TAG,
-                "onRefresh: friends=${friends.joinToString()}, watermark=${watermark}s, account=$account, " +
+                "onRefresh: manual=${manualFriends.joinToString()}, tags=$labelIds, watermark=${watermark}s, account=$account, " +
                     "process=${TargetProcesses.currentName}, thread=${Thread.currentThread().name}"
             )
             WeLogger.d(TAG, "onRefresh caller:\n${WeLogger.currentStackTrace}")
             WeLogger.d(TAG, "onRefresh resources: ${ResourceDiagnostics.describeResources(HostInfo.application.resources)}")
         }
         thread(name = "MomentsNotifyScan") {
-            runCatching { scanAndNotify(friends, watermark, account) }
-                .onFailure { WeLogger.w(TAG, "moments notify scan failed", it) }
+            runCatching {
+                val generation = synchronized(scopeLock) { scopeGeneration }
+                val resolved = resolveScope(account)
+                if (resolved == null) {
+                    WeLogger.w(TAG, "moments notify scan skipped: database not ready for tag resolution")
+                } else {
+                    publishScope(resolved, generation)
+                    scanAndNotify(resolved.effective, watermark, account)
+                }
+            }.onFailure { WeLogger.w(TAG, "moments notify scan failed", it) }
         }
     }
 
@@ -490,52 +727,141 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
     override fun onClick(context: ComponentActivity) {
         showComposeDialog(context) {
             var pickerOpen by remember { mutableStateOf(false) }
+            var tagsPickerOpen by remember { mutableStateOf(false) }
+            val account = remember { WeApi.selfWxId }
             var friends by remember { mutableStateOf(KvStore.getStringSetOrDef(FRIENDS_KEY, emptySet())) }
+            var selectedTagIds by remember { mutableStateOf(loadSelectedTagIds(account)) }
             val localizedContext by rememberUpdatedState(LocalWeKitLocalizedContext.current)
-            if (pickerOpen) {
-                Dialog(
-                    onDismissRequest = { pickerOpen = false },
-                    properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
-                ) {
-                    ContactsSelectorScreen(
-                        title = stringResource(R.string.moments_notify_select_friends),
-                        contacts = rememberFriends(),
-                        selectedWxIds = friends,
-                        onSelectionChange = { friends = it },
-                        onBack = { pickerOpen = false },
-                        onConfirm = {
-                            pickerOpen = false
+            when {
+                pickerOpen -> {
+                    Dialog(
+                        onDismissRequest = { pickerOpen = false },
+                        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+                    ) {
+                        ContactsSelectorScreen(
+                            title = stringResource(R.string.moments_notify_select_friends),
+                            contacts = rememberFriends(),
+                            selectedWxIds = friends,
+                            onSelectionChange = { friends = it },
+                            onBack = { pickerOpen = false },
+                            onConfirm = {
+                                pickerOpen = false
+                            },
+                        )
+                    }
+                }
+                tagsPickerOpen -> {
+                    TagSelectorDialog(
+                        selectedIds = selectedTagIds,
+                        onSelectionChange = { selectedTagIds = it },
+                        onDone = { tagsPickerOpen = false },
+                    )
+                }
+                else -> {
+                    AlertDialogContent(
+                        title = { Text(stringResource(R.string.feature_moments_notify_name)) },
+                        text = {
+                            Column {
+                                Text(
+                                    if (friends.isEmpty()) {
+                                        stringResource(R.string.moments_notify_no_friends_hint)
+                                    } else {
+                                        stringResource(R.string.moments_notify_selected_summary, friends.size)
+                                    }
+                                )
+                                Text(
+                                    if (selectedTagIds.isEmpty()) {
+                                        stringResource(R.string.moments_notify_no_tags_selected)
+                                    } else {
+                                        stringResource(R.string.moments_notify_tags_selected_summary, selectedTagIds.size)
+                                    }
+                                )
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(onClick = { pickerOpen = true }) {
+                                Text(stringResource(R.string.moments_notify_pick_button))
+                            }
+                            TextButton(onClick = { tagsPickerOpen = true }) {
+                                Text(stringResource(R.string.moments_notify_pick_tags_button))
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = {
+                                synchronized(scopeLock) { scopeGeneration++ }
+                                KvStore.putStringSet(FRIENDS_KEY, friends)
+                                saveSelectedTagIds(account, selectedTagIds)
+                                showToast(localizedContext.getString(R.string.settings_saved))
+                                rebuildScopeAsync()
+                                onDismiss()
+                            }) {
+                                Text(stringResource(R.string.action_save))
+                            }
                         },
                     )
                 }
-            } else {
-                AlertDialogContent(
-                    title = { Text(stringResource(R.string.moments_notify_select_friends)) },
-                    text = {
-                        val summary = if (friends.isEmpty()) {
-                            stringResource(R.string.moments_notify_no_friends_hint)
-                        } else {
-                            stringResource(R.string.moments_notify_selected_summary, friends.size)
-                        }
-                        Text(summary)
-                    },
-                    confirmButton = {
-                        TextButton(onClick = { pickerOpen = true }) {
-                            Text(stringResource(R.string.moments_notify_pick_button))
-                        }
-                    },
-                    dismissButton = {
-                        TextButton(onClick = {
-                            KvStore.putStringSet(FRIENDS_KEY, friends)
-                            showToast(localizedContext.getString(R.string.settings_saved))
-                            onDismiss()
-                        }) {
-                            Text(stringResource(R.string.action_save))
-                        }
-                    },
-                )
             }
         }
+    }
+
+    /**
+     * Multi-select picker over WeChat's contact labels. Selections update the parent dialog
+     * state live; the main dialog only persists them on its Save button, like the friend list.
+     */
+    @Composable
+    private fun TagSelectorDialog(
+        selectedIds: Set<Int>,
+        onSelectionChange: (Set<Int>) -> Unit,
+        onDone: () -> Unit,
+    ) {
+        var labels by remember { mutableStateOf<List<WeContactLabelApi.ContactLabel>?>(null) }
+        LaunchedEffect(Unit) {
+            val loaded = withContext(Dispatchers.IO) {
+                runCatching { WeContactLabelApi.getAllLabels() }.getOrDefault(emptyList())
+            }
+            labels = loaded
+            if (loaded.isNotEmpty()) {
+                // Labels deleted in WeChat can no longer be toggled off; drop stale selections.
+                val validIds = loaded.mapTo(LinkedHashSet()) { it.labelId }
+                onSelectionChange(selectedIds.filterTo(LinkedHashSet()) { it in validIds })
+            }
+        }
+        AlertDialogContent(
+            title = { Text(stringResource(R.string.moments_notify_select_tags)) },
+            text = {
+                val loaded = labels
+                when {
+                    loaded == null -> Text("…")
+                    loaded.isEmpty() -> Text(stringResource(R.string.moments_notify_no_tags_hint))
+                    else -> LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
+                        items(loaded, key = { it.labelId }) { label ->
+                            val checked = label.labelId in selectedIds
+                            Row(
+                                modifier = Modifier.fillMaxWidth().clickable {
+                                    onSelectionChange(
+                                        if (checked) selectedIds - label.labelId else selectedIds + label.labelId
+                                    )
+                                },
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Checkbox(checked = checked, onCheckedChange = null)
+                                Text(label.labelName)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = onDone) {
+                    Text(stringResource(R.string.action_done))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDone) {
+                    Text(stringResource(R.string.action_back))
+                }
+            },
+        )
     }
 
     @Composable
