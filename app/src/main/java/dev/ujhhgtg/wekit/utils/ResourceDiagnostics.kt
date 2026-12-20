@@ -170,8 +170,7 @@ object ResourceDiagnostics {
         return buildString {
             appendLine("== module resource probes (package=${PackageNames.MODULE}) ==")
             appendLine(probeString(resources, "feature_moments_notify_name", R.string.feature_moments_notify_name))
-            appendLine(probeString(resources, "moments_notify_body_single", R.string.moments_notify_body_single, "PROBE"))
-            appendLine(probeString(resources, "moments_notify_body_multi", R.string.moments_notify_body_multi, "PROBE_A、PROBE_B"))
+            appendLine(probeString(resources, "moments_notify_title_single", R.string.moments_notify_title_single, "PROBE"))
             appendLine(probeString(resources, "feature_moments_notify_description", R.string.feature_moments_notify_description))
             appendLine(probeString(resources, "res_inject_success", R.string.res_inject_success))
             appendLine(call("context.getString(feature_moments_notify_name)") {
@@ -180,8 +179,8 @@ object ResourceDiagnostics {
             appendLine(call("context.getText(feature_moments_notify_name)") {
                 context.getText(R.string.feature_moments_notify_name)
             })
-            appendLine(call("context.getString(body_single, PROBE)") {
-                context.getString(R.string.moments_notify_body_single, "PROBE")
+            appendLine(call("context.getString(title_single, PROBE)") {
+                context.getString(R.string.moments_notify_title_single, "PROBE")
             })
             appendLine(probeString(resources, "android.R.string.ok", android.R.string.ok))
             val labelRes = context.applicationInfo.labelRes

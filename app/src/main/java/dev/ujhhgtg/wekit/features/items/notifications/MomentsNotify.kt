@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.database.Cursor
 import android.os.SystemClock
 import android.util.TypedValue
 import androidx.activity.ComponentActivity
@@ -94,6 +95,9 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
     private const val WATERMARK_KEY_PREFIX = "moments_notify_watermark_"
     private const val NOTIFIED_KEY = "moments_notify_notified"
     private const val MAX_NOTIFIED_IDS = 2000
+    private const val INBOX_LINE_MAX_LENGTH = 80
+    private const val BODY_MAX_LENGTH = 140
+    private const val BIG_TEXT_MAX_LENGTH = 400
     private const val MENU_ENABLE_ID = 777026
     private const val MENU_DISABLE_ID = 777027
     private const val SCOPE_REBUILD_RETRY_MS = 30_000L
@@ -522,7 +526,7 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
             WeLogger.logChunkedD(TAG, "scanAndNotify sql:\n$sql")
             WeLogger.d(TAG, "scanAndNotify resources: ${ResourceDiagnostics.describeResources(HostInfo.application.resources)}")
         }
-        val owners = LinkedHashSet<String>()
+        val posts = ArrayList<NewPost>()
         var scanned = 0
         var maxCreateTime = watermarkSeconds
         WeMomentsApi.rawQuerySnsInfo(sql, arrayOf(watermarkSeconds.toString())).use { cursor ->
@@ -555,7 +559,7 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
                     continue
                 }
                 if (!recordNotified(snsId.toString(), owner, createTime)) continue
-                owners.add(owner)
+                posts.add(NewPost(owner, extractMomentText(readContentBytes(cursor))))
                 if (BuildConfig.DEBUG) WeLogger.d(TAG, "matched row: snsId=$snsId, owner=$owner, createTime=$createTime")
             }
         }
@@ -563,15 +567,15 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
         // Advance the watermark past everything this cycle saw (any owner), so the
         // next refresh compares only newer rows and the scan window never grows.
         KvStore.putLong(WATERMARK_KEY_PREFIX + account, maxCreateTime)
-        WeLogger.d(TAG, "scan: watermark ${watermarkSeconds}s -> ${maxCreateTime}s, rows=$scanned, owners=${owners.joinToString()}")
+        WeLogger.d(TAG, "scan: watermark ${watermarkSeconds}s -> ${maxCreateTime}s, rows=$scanned, posts=${posts.size}")
         if (BuildConfig.DEBUG) {
             WeLogger.i(
                 TAG,
                 "scanAndNotify done: scanned=$scanned watermark=${watermarkSeconds}s->${maxCreateTime}s " +
-                    "owners=${owners.joinToString()} notifiedIds=${notifiedIds.size}"
+                    "posts=${posts.size} notifiedIds=${notifiedIds.size}"
             )
         }
-        if (owners.isNotEmpty()) publish(owners)
+        if (posts.isNotEmpty()) publish(posts)
     }
 
     /** Dedup by stable snsId (fallback author+time when snsId is unusable). */
@@ -595,12 +599,55 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
         return true
     }
 
-    private fun publish(owners: Set<String>) {
+    /** One new Moment post matched in a scan cycle. */
+    private class NewPost(val owner: String, val contentText: String?)
+
+    /**
+     * Reads the SnsInfo.content column type-aware (same pattern as WeDatabaseApi.executeQuery):
+     * the column is a protobuf BLOB but may surface as TEXT, in which case the string bytes are
+     * handed to the extractor instead of returning null.
+     */
+    private fun readContentBytes(cursor: Cursor): ByteArray? = when (cursor.getType(3)) {
+        Cursor.FIELD_TYPE_NULL -> null
+        Cursor.FIELD_TYPE_BLOB -> cursor.getBlob(3)
+        else -> cursor.getString(3)?.toByteArray(Charsets.UTF_8)
+    }
+
+    /**
+     * Extracts the Moment text from the SnsInfo.content blob: the protobuf `contentDesc` field
+     * (field 5, wire type 2 → tag byte 0x2A, varint length, UTF-8 text). The first occurrence in
+     * the blob is the post text; returns null when no usable text exists (pure image/video).
+     */
+    private fun extractMomentText(content: ByteArray?): String? {
+        if (content == null) return null
+        var index = content.indexOf(0x2A)
+        while (index >= 0 && index + 1 < content.size) {
+            var length = 0
+            var shift = 0
+            var cursor = index + 1
+            while (cursor < content.size) {
+                val byte = content[cursor].toInt() and 0xFF
+                length = length or ((byte and 0x7F) shl shift)
+                cursor++
+                if (byte and 0x80 == 0) break
+                shift += 7
+                if (shift > 28) return null
+            }
+            if (length > 0 && cursor + length <= content.size) {
+                val text = runCatching { String(content, cursor, length, Charsets.UTF_8) }.getOrNull()
+                if (!text.isNullOrBlank()) return text.trim()
+            }
+            index = content.indexOf(0x2A, index + 1)
+        }
+        return null
+    }
+
+    private fun publish(posts: List<NewPost>) {
         val context = HostInfo.application
         if (BuildConfig.DEBUG) {
             WeLogger.i(
                 TAG,
-                "publish enter: owners=${owners.joinToString()} process=${TargetProcesses.currentName} " +
+                "publish enter: posts=${posts.size} process=${TargetProcesses.currentName} " +
                     "thread=${Thread.currentThread().name}"
             )
             WeLogger.i(TAG, "publish context: ${ResourceDiagnostics.describeContext(context)}")
@@ -634,27 +681,37 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
             )
             if (BuildConfig.DEBUG) WeLogger.i(TAG, "channel created: id=$CHANNEL_ID, name=${hostString(context, R.string.feature_moments_notify_name)}")
         }
-        val names = owners.map { WeDatabaseApi.getDisplayName(it) }
+        val names = posts.map { WeDatabaseApi.getDisplayName(it.owner) }
         if (BuildConfig.DEBUG) {
             names.forEachIndexed { index, name ->
-                WeLogger.d(TAG, "owner[$index]=${owners.elementAt(index)} -> displayName='$name'${if (name == owners.elementAt(index)) " (raw id kept: rcontact lookup failed or empty)" else ""}")
+                WeLogger.d(TAG, "post[$index]=${posts[index].owner} -> displayName='$name'${if (name == posts[index].owner) " (raw id kept: rcontact lookup failed or empty)" else ""}")
             }
         }
-        val displayNames = names.toSet()
-        val body = if (displayNames.size == 1) {
-            hostString(context, R.string.moments_notify_body_single, displayNames.first())
+        // One entry per matched post: the post text, or the media placeholder when the Moment
+        // has no text (pure image/video).
+        val texts = posts.map { it.contentText ?: hostString(context, R.string.moments_notify_content_media) }
+        fun ellipsize(value: String, max: Int): String =
+            if (value.length > max) value.take(max) + "…" else value
+        val uniqueNames = LinkedHashSet(names)
+        val title = when {
+            posts.size == 1 -> hostString(context, R.string.moments_notify_title_single, names[0])
+            uniqueNames.size == 1 -> hostString(context, R.string.moments_notify_title_multi_one, uniqueNames.first(), posts.size)
+            uniqueNames.size == 2 -> hostString(context, R.string.moments_notify_title_multi_two, uniqueNames.first(), uniqueNames.last(), posts.size)
+            else -> hostString(context, R.string.moments_notify_title_multi_many, uniqueNames.first(), uniqueNames.elementAt(1), posts.size)
+        }
+        val body = if (posts.size == 1) {
+            ellipsize(texts[0], BODY_MAX_LENGTH)
         } else {
-            hostString(context, R.string.moments_notify_body_multi, displayNames.joinToString("、"))
+            hostString(context, R.string.moments_notify_line, names[0], ellipsize(texts[0], INBOX_LINE_MAX_LENGTH))
         }
         if (BuildConfig.DEBUG) {
-            val debugTitle = hostString(context, R.string.feature_moments_notify_name)
             WeLogger.i(
                 TAG,
-                "publishing notification: title=${ResourceDiagnostics.stringInfo(debugTitle)}, " +
-                    "body=${ResourceDiagnostics.stringInfo(body)}, owners=${owners.joinToString()}"
+                "publishing notification: title=${ResourceDiagnostics.stringInfo(title)}, " +
+                    "body=${ResourceDiagnostics.stringInfo(body)}, posts=${posts.size}"
             )
-            if (debugTitle.isEmpty() || body.isEmpty()) {
-                WeLogger.e(TAG, "EMPTY notification text detected: titleLen=${debugTitle.length}, bodyLen=${body.length}")
+            if (title.isEmpty() || body.isEmpty()) {
+                WeLogger.e(TAG, "EMPTY notification text detected: titleLen=${title.length}, bodyLen=${body.length}")
                 WeLogger.e(TAG, "empty-text resources: ${ResourceDiagnostics.describeResources(context.resources)}")
                 WeLogger.e(TAG, "empty-text injector: ${ResourcesInjector.debugDescribe(context.resources)}")
                 WeLogger.e(TAG, "empty-text probes: ${ResourceDiagnostics.probeNotificationStrings(context)}")
@@ -662,7 +719,7 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
         }
         val builder = Notification.Builder(context, CHANNEL_ID)
             .setSmallIcon(context.applicationInfo.icon.takeIf { it != 0 } ?: android.R.drawable.stat_notify_chat)
-            .setContentTitle(hostString(context, R.string.feature_moments_notify_name))
+            .setContentTitle(title)
             .setContentText(body)
             .setTicker(body)
             .setAutoCancel(true)
@@ -670,11 +727,21 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
             .setShowWhen(true)
             .setCategory(Notification.CATEGORY_RECOMMENDATION)
             .setContentIntent(momentsIntent(context, System.nanoTime().toInt()))
-        if (names.size > 1) {
+        if (posts.size == 1) {
+            builder.setStyle(
+                Notification.BigTextStyle()
+                    .setBigContentTitle(title)
+                    .bigText(ellipsize(texts[0], BIG_TEXT_MAX_LENGTH)),
+            )
+        } else {
             builder.setStyle(
                 Notification.InboxStyle()
-                    .setBigContentTitle(hostString(context, R.string.feature_moments_notify_name))
-                    .also { style -> names.forEach { style.addLine(hostString(context, R.string.moments_notify_body_single, it)) } },
+                    .setBigContentTitle(title)
+                    .also { style ->
+                        posts.indices.forEach { index ->
+                            style.addLine(hostString(context, R.string.moments_notify_line, names[index], ellipsize(texts[index], INBOX_LINE_MAX_LENGTH)))
+                        }
+                    },
             )
         }
         val notificationId = System.nanoTime().toInt() and 0x3FFFFFFF

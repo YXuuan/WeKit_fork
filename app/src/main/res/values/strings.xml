@@ -4002,8 +4002,12 @@
     <string name="moments_notify_no_excluded_hint">No friends excluded</string>
     <string name="moments_notify_excluded_summary">%1$d friends excluded</string>
     <string name="moments_notify_excluded_empty_hint">No friends available to exclude. Configure friends or contact tags first.</string>
-    <string name="moments_notify_body_single">Friend %1$s posted a new Moment</string>
-    <string name="moments_notify_body_multi">Friends %1$s posted new Moments</string>
+    <string name="moments_notify_title_single">%1$s posted a new Moment</string>
+    <string name="moments_notify_title_multi_one">%1$s posted %2$d new Moments</string>
+    <string name="moments_notify_title_multi_two">%1$s and %2$s posted %3$d new Moments</string>
+    <string name="moments_notify_title_multi_many">%1$s, %2$s and others posted %3$d new Moments</string>
+    <string name="moments_notify_content_media">[Photo/Video]</string>
+    <string name="moments_notify_line">%1$s: %2$s</string>
     <string name="moments_notify_menu_enable">Enable reminders</string>
     <string name="moments_notify_menu_disable">Disable reminders</string>
     <string name="moments_notify_menu_enabled_toast">Reminders enabled</string>
