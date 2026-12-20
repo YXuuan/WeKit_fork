@@ -620,24 +620,33 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
      */
     private fun extractMomentText(content: ByteArray?): String? {
         if (content == null) return null
-        var index = content.indexOf(0x2A)
-        while (index >= 0 && index + 1 < content.size) {
+        val tag = 0x2A.toByte()
+        var index = 0
+        while (index < content.size) {
+            if (content[index] != tag) {
+                index++
+                continue
+            }
             var length = 0
             var shift = 0
             var cursor = index + 1
+            var malformed = false
             while (cursor < content.size) {
                 val byte = content[cursor].toInt() and 0xFF
                 length = length or ((byte and 0x7F) shl shift)
                 cursor++
                 if (byte and 0x80 == 0) break
                 shift += 7
-                if (shift > 28) return null
+                if (shift > 28) {
+                    malformed = true
+                    break
+                }
             }
-            if (length > 0 && cursor + length <= content.size) {
+            if (!malformed && length > 0 && cursor + length <= content.size) {
                 val text = runCatching { String(content, cursor, length, Charsets.UTF_8) }.getOrNull()
                 if (!text.isNullOrBlank()) return text.trim()
             }
-            index = content.indexOf(0x2A, index + 1)
+            index++
         }
         return null
     }
@@ -774,7 +783,7 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
                 }
             )
         }
-        WeLogger.i(TAG, "moments notification published for ${owners.joinToString()}")
+        WeLogger.i(TAG, "moments notification published for ${posts.size} post(s): ${posts.joinToString { it.owner }}")
     }
 
     private fun describeChannel(channel: NotificationChannel?): String {
