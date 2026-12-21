@@ -4020,6 +4020,7 @@
     <string name="moments_notify_title_multi_two">%1$s、%2$s 发表了 %3$d 条新朋友圈</string>
     <string name="moments_notify_title_multi_many">%1$s、%2$s 等好友发表了 %3$d 条新朋友圈</string>
     <string name="moments_notify_content_media">[图片/视频]</string>
+    <string name="moments_notify_content_link">[链接]</string>
     <string name="moments_notify_line">%1$s：%2$s</string>
     <string name="moments_notify_menu_enable">开启提醒</string>
     <string name="moments_notify_menu_disable">关闭提醒</string>

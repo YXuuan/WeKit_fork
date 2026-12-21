@@ -98,6 +98,8 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
     private const val INBOX_LINE_MAX_LENGTH = 80
     private const val BODY_MAX_LENGTH = 140
     private const val BIG_TEXT_MAX_LENGTH = 400
+    private const val CONTENT_DESC_FIELD = 5
+    private const val PROTO_URL_HINT = "://"
     private const val MENU_ENABLE_ID = 777026
     private const val MENU_DISABLE_ID = 777027
     private const val SCOPE_REBUILD_RETRY_MS = 30_000L
@@ -559,7 +561,8 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
                     continue
                 }
                 if (!recordNotified(snsId.toString(), owner, createTime)) continue
-                posts.add(NewPost(owner, extractMomentText(readContentBytes(cursor))))
+                val extracted = extractMoment(readContentBytes(cursor))
+                posts.add(NewPost(owner, extracted.text, extracted.hasLink))
                 if (BuildConfig.DEBUG) WeLogger.d(TAG, "matched row: snsId=$snsId, owner=$owner, createTime=$createTime")
             }
         }
@@ -600,7 +603,9 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
     }
 
     /** One new Moment post matched in a scan cycle. */
-    private class NewPost(val owner: String, val contentText: String?)
+    private class NewPost(val owner: String, val contentText: String?, val hasLink: Boolean)
+
+    private class MomentExtracted(val text: String?, val hasLink: Boolean)
 
     /**
      * Reads the SnsInfo.content column type-aware (same pattern as WeDatabaseApi.executeQuery):
@@ -614,41 +619,109 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
     }
 
     /**
-     * Extracts the Moment text from the SnsInfo.content blob: the protobuf `contentDesc` field
-     * (field 5, wire type 2 → tag byte 0x2A, varint length, UTF-8 text). The first occurrence in
-     * the blob is the post text; returns null when no usable text exists (pure image/video).
+     * Extracts the notification text from the SnsInfo.content blob (TimelineObject protobuf).
+     * Top-level field 5 is contentDesc, the friend's own typed text. Link/share cards carry a
+     * readable card text inside a nested ContentObject message, while media CDN URLs appear as
+     * strings inside nested mediaList entries, so a blind tag scan would surface URLs or binary
+     * garbage. The blob is therefore parsed as protobuf: the first readable, non-URL field-5
+     * string wins, else the first readable non-URL string of any nested message (the card text
+     * in practice). [hasLink] reports whether any URL-bearing string exists, letting the caller
+     * choose a link placeholder when nothing readable was found (pure image/video).
      */
-    private fun extractMomentText(content: ByteArray?): String? {
-        if (content == null) return null
-        val tag = 0x2A.toByte()
-        var index = 0
-        while (index < content.size) {
-            if (content[index] != tag) {
-                index++
+    private fun extractMoment(content: ByteArray?): MomentExtracted {
+        if (content == null || content.isEmpty()) return MomentExtracted(null, hasLink = false)
+        var comment: String? = null
+        var cardText: String? = null
+        var hasLink = false
+        val fields = parseTopLevelFields(content) ?: return MomentExtracted(null, hasLink = false)
+        for ((fieldNumber, bytes) in fields) {
+            val text = decodeReadable(bytes) ?: continue
+            if (text.contains(PROTO_URL_HINT)) {
+                hasLink = true
                 continue
             }
-            var length = 0
-            var shift = 0
-            var cursor = index + 1
-            var malformed = false
-            while (cursor < content.size) {
-                val byte = content[cursor].toInt() and 0xFF
-                length = length or ((byte and 0x7F) shl shift)
-                cursor++
-                if (byte and 0x80 == 0) break
-                shift += 7
-                if (shift > 28) {
-                    malformed = true
-                    break
+            if (fieldNumber == CONTENT_DESC_FIELD) {
+                if (comment == null) comment = text
+            } else if (cardText == null) {
+                val nested = parseTopLevelFields(bytes) ?: continue
+                for ((_, nestedBytes) in nested) {
+                    val nestedText = decodeReadable(nestedBytes) ?: continue
+                    if (nestedText.contains(PROTO_URL_HINT)) {
+                        hasLink = true
+                    } else if (cardText == null && nestedText.any { it.isLetter() }) {
+                        cardText = nestedText
+                    }
                 }
             }
-            if (!malformed && length > 0 && cursor + length <= content.size) {
-                val text = runCatching { String(content, cursor, length, Charsets.UTF_8) }.getOrNull()
-                if (!text.isNullOrBlank()) return text.trim()
-            }
-            index++
         }
-        return null
+        return MomentExtracted(comment ?: cardText, hasLink)
+    }
+
+    /**
+     * Walks one protobuf message and returns its top-level length-delimited fields, or null when
+     * the bytes are not a well-formed message (varint/fixed fields are skipped, not collected).
+     */
+    private fun parseTopLevelFields(message: ByteArray): List<Pair<Int, ByteArray>>? {
+        val fields = ArrayList<Pair<Int, ByteArray>>()
+        var index = 0
+        while (index < message.size) {
+            var tagValue = 0L
+            var shift = 0
+            while (true) {
+                if (index >= message.size) return null
+                val byte = message[index].toInt() and 0xFF
+                tagValue = tagValue or ((byte and 0x7F).toLong() shl shift)
+                index++
+                if (byte and 0x80 == 0) break
+                shift += 7
+                if (shift > 63) return null
+            }
+            val fieldNumber = (tagValue ushr 3).toInt()
+            when ((tagValue and 0x7L).toInt()) {
+                0 -> {
+                    while (index < message.size && message[index].toInt() and 0x80 != 0) index++
+                    index++
+                }
+                1 -> index += 8
+                2 -> {
+                    var length = 0
+                    var lengthShift = 0
+                    while (true) {
+                        if (index >= message.size) return null
+                        val byte = message[index].toInt() and 0xFF
+                        length = length or ((byte and 0x7F) shl lengthShift)
+                        index++
+                        if (byte and 0x80 == 0) break
+                        lengthShift += 7
+                        if (lengthShift > 28) return null
+                    }
+                    if (length < 0 || index + length > message.size) return null
+                    fields.add(fieldNumber to message.copyOfRange(index, index + length))
+                    index += length
+                }
+                5 -> index += 4
+                else -> return null
+            }
+            if (fieldNumber <= 0) return null
+        }
+        return fields
+    }
+
+    /**
+     * Decodes a protobuf string field as UTF-8 and accepts it only when it reads as text:
+     * no decoder replacement characters, (almost) no control characters, not blank.
+     */
+    private fun decodeReadable(bytes: ByteArray): String? {
+        if (bytes.size < 2) return null
+        val text = String(bytes, Charsets.UTF_8)
+        if (text.isEmpty() || text.contains('\uFFFD')) return null
+        var printable = 0
+        for (ch in text) {
+            if (!ch.isISOControl() || ch == '\n' || ch == '\r' || ch == '\t') printable++
+        }
+        if (printable < (text.length * 0.95).toInt()) return null
+        val trimmed = text.trim()
+        return trimmed.ifEmpty { null }
     }
 
     private fun publish(posts: List<NewPost>) {
@@ -696,9 +769,14 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
                 WeLogger.d(TAG, "post[$index]=${posts[index].owner} -> displayName='$name'${if (name == posts[index].owner) " (raw id kept: rcontact lookup failed or empty)" else ""}")
             }
         }
-        // One entry per matched post: the post text, or the media placeholder when the Moment
-        // has no text (pure image/video).
-        val texts = posts.map { it.contentText ?: hostString(context, R.string.moments_notify_content_media) }
+        // One entry per matched post: the extracted post/card text, or a static placeholder when
+        // nothing readable exists (pure image/video, or a link whose card text is not readable).
+        val texts = posts.map {
+            it.contentText ?: hostString(
+                context,
+                if (it.hasLink) R.string.moments_notify_content_link else R.string.moments_notify_content_media,
+            )
+        }
         fun ellipsize(value: String, max: Int): String =
             if (value.length > max) value.take(max) + "…" else value
         val uniqueNames = LinkedHashSet(names)
@@ -709,9 +787,9 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
             else -> hostString(context, R.string.moments_notify_title_multi_many, uniqueNames.first(), uniqueNames.elementAt(1), posts.size)
         }
         val body = if (posts.size == 1) {
-            ellipsize(texts[0], BODY_MAX_LENGTH)
+            ellipsize(texts[0].replace('\n', ' '), BODY_MAX_LENGTH)
         } else {
-            hostString(context, R.string.moments_notify_line, names[0], ellipsize(texts[0], INBOX_LINE_MAX_LENGTH))
+            hostString(context, R.string.moments_notify_line, names[0], ellipsize(texts[0].replace('\n', ' '), INBOX_LINE_MAX_LENGTH))
         }
         if (BuildConfig.DEBUG) {
             WeLogger.i(
@@ -748,7 +826,7 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
                     .setBigContentTitle(title)
                     .also { style ->
                         posts.indices.forEach { index ->
-                            style.addLine(hostString(context, R.string.moments_notify_line, names[index], ellipsize(texts[index], INBOX_LINE_MAX_LENGTH)))
+                            style.addLine(hostString(context, R.string.moments_notify_line, names[index], ellipsize(texts[index].replace('\n', ' '), INBOX_LINE_MAX_LENGTH)))
                         }
                     },
             )

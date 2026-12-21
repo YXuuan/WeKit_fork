@@ -4002,6 +4002,7 @@
     <string name="moments_notify_title_multi_two">%1$s、%2$s 發表了 %3$d 條新朋友圈</string>
     <string name="moments_notify_title_multi_many">%1$s、%2$s 等好友發表了 %3$d 條新朋友圈</string>
     <string name="moments_notify_content_media">[圖片/影片]</string>
+    <string name="moments_notify_content_link">[連結]</string>
     <string name="moments_notify_line">%1$s：%2$s</string>
     <string name="feature_moments_keyword_filter_name">朋友圈關鍵詞屏蔽</string>
     <string name="feature_moments_keyword_filter_description">按關鍵詞隱藏朋友圈列表中的動態（單好友頁除外）。</string>
