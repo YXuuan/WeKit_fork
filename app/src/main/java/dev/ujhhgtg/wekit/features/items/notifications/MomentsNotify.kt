@@ -833,7 +833,7 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
             if (value.length > max) value.take(max) + "…" else value
         val lines = posts.mapIndexed { index, post ->
             var tag = post.tagRes?.let { hostString(context, it) }.orEmpty()
-            var text = post.contentText.orEmpty().replace('\n', " ")
+            var text = post.contentText.orEmpty().replace('\n', ' ')
             if (tag.isEmpty() && text.isEmpty()) tag = hostString(context, R.string.moments_notify_tag_media)
             val tagged = when {
                 tag.isEmpty() -> text
