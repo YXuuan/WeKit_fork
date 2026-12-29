@@ -198,6 +198,10 @@ val NEW_FEATURE_ITEMS: List<BaseFeature>
 /** Optional initial tab index for deep links into LogsPager (index 2). */
 const val EXTRA_INITIAL_TAB = "wekit_initial_tab"
 
+/** Optional initial route for deep links into a full-page settings screen. */
+const val EXTRA_INITIAL_ROUTE = "wekit_initial_route"
+const val ROUTE_DAILY_STATS = "daily_stats"
+
 /** Navigation targets for the Settings activity's stack. */
 @Serializable
 sealed interface SettingsRoute : NavKey {
@@ -207,14 +211,21 @@ sealed interface SettingsRoute : NavKey {
     data class Category(val id: String) : SettingsRoute
     @Serializable
     data object License : SettingsRoute
+    @Serializable
+    data object DailyStats : SettingsRoute
 }
 
 @Composable
 private fun SettingsRoot(onFinish: () -> Unit) {
-    val backStack = rememberNavBackStack<SettingsRoute>(SettingsRoute.Main)
+    val intent = (LocalContext.current as? ComponentActivity)?.intent
+    val startRoute: SettingsRoute = if (intent?.getStringExtra(EXTRA_INITIAL_ROUTE) == ROUTE_DAILY_STATS) {
+        SettingsRoute.DailyStats
+    } else {
+        SettingsRoute.Main
+    }
+    val backStack = rememberNavBackStack<SettingsRoute>(startRoute)
     val navigator = remember(backStack) { Navigator(backStack) }
-    val initialTab = (LocalContext.current as? ComponentActivity)
-        ?.intent?.getIntExtra(EXTRA_INITIAL_TAB, 0) ?: 0
+    val initialTab = intent?.getIntExtra(EXTRA_INITIAL_TAB, 0) ?: 0
     val pagerState = rememberPagerState(
         initialPage = initialTab.coerceIn(0, TAB_ITEMS.size - 1),
         pageCount = { TAB_ITEMS.size },
@@ -242,6 +253,15 @@ private fun SettingsRoot(onFinish: () -> Unit) {
             }
             entry<SettingsRoute.License>(swipeDismiss = NavSwipeDirection.LeftToRight) {
                 LicenseScreen(onBack = { navigator.pop() })
+            }
+            entry<SettingsRoute.DailyStats>(swipeDismiss = NavSwipeDirection.LeftToRight) {
+                DailyStatsSettingsScreen(
+                    onBack = { navigator.pop() },
+                    onOpenLogs = {
+                        scope.launch { pagerState.springAnimateToPage(2) }
+                        navigator.pop()
+                    },
+                )
             }
         }
     }

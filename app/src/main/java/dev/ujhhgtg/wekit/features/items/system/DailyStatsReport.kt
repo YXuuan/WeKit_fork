@@ -6,28 +6,10 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import androidx.activity.ComponentActivity
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.width
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
-import dev.ujhhgtg.wekit.R
 import dev.ujhhgtg.wekit.BuildConfig
-import dev.ujhhgtg.wekit.activity.settings.EXTRA_INITIAL_TAB
+import dev.ujhhgtg.wekit.R
+import dev.ujhhgtg.wekit.activity.settings.EXTRA_INITIAL_ROUTE
 import dev.ujhhgtg.wekit.activity.settings.SettingsActivity
 import dev.ujhhgtg.wekit.data.KvStore.prefOption
 import dev.ujhhgtg.wekit.features.api.core.WeApi
@@ -38,20 +20,13 @@ import dev.ujhhgtg.wekit.features.api.net.models.protobuf.TimelineObjectProto
 import dev.ujhhgtg.wekit.features.api.ui.WeMomentsApi
 import dev.ujhhgtg.wekit.features.core.ClickableFeature
 import dev.ujhhgtg.wekit.features.core.FeatureCategoryIds
-import dev.ujhhgtg.wekit.ui.content.AlertDialogContent
-import dev.ujhhgtg.wekit.ui.content.DefaultColumn
-import dev.ujhhgtg.wekit.ui.content.TextButton
-import dev.ujhhgtg.wekit.ui.utils.showComposeDialog
 import dev.ujhhgtg.wekit.utils.HostInfo
 import dev.ujhhgtg.wekit.utils.WeLogger
 import dev.ujhhgtg.wekit.utils.android.showToast
-import dev.ujhhgtg.wekit.utils.android.showToastSuspend
 import dev.ujhhgtg.wekit.utils.fs.KnownPaths
 import dev.ujhhgtg.wekit.utils.fs.createDirsSafe
 import dev.ujhhgtg.wekit.utils.fs.moveReplacing
 import dev.ujhhgtg.wekit.utils.strings.isGroupChatWxId
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.serialization.decodeFromByteArray
 import kotlinx.serialization.protobuf.ProtoBuf
 import org.json.JSONArray
@@ -100,13 +75,18 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
     private const val STARTUP_CHECK_DELAY_SECONDS = 5L
     private const val DISPLAY_NAME_BATCH_SIZE = 400
 
+    /** WeChat's native folded-chat / hidden-chat containers in `rconversation.parentRef`. */
+    private val FOLDED_PARENT_REFS = arrayOf("message_fold", "conversationboxservice")
+
     private val REPORT_ZONE: ZoneId = ZoneId.of("Asia/Shanghai")
 
-    private var reportEnabled by prefOption("daily_stats_enabled", true)
-    private var webhookEnabled by prefOption("daily_stats_webhook_enabled", false)
-    private var webhookUrl by prefOption("daily_stats_webhook_url", "")
+    var reportEnabled by prefOption("daily_stats_enabled", true)
+    var webhookEnabled by prefOption("daily_stats_webhook_enabled", false)
+    var webhookUrl by prefOption("daily_stats_webhook_url", "")
+    var excludeFolded by prefOption("daily_stats_exclude_folded", false)
+    var blacklist by prefOption("daily_stats_blacklist", "")
+    var lastStatus by prefOption("daily_stats_last_status", "")
     private var lastReportDate by prefOption("daily_stats_last_date", "")
-    private var lastStatus by prefOption("daily_stats_last_status", "")
     private var pendingDelivery by prefOption("daily_stats_pending_delivery", "")
 
     @Volatile
@@ -209,9 +189,12 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         payload.put("generated_at", OffsetDateTime.now(REPORT_ZONE).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME))
         payload.put("account_wxid", runCatching { WeApi.selfWxId }.getOrNull().orEmpty())
 
-        payload.put("message_records", queryMessageRecords(startEpoch, endEpoch))
-        payload.put("contact_changes", queryContactChanges(startEpoch, endEpoch))
-        payload.put("moments", queryMoments(startEpoch, endEpoch))
+        val excluded = excludedWxIds()
+        debugLog { "filter blacklist=${parseBlacklist()} foldedEnabled=$excludeFolded excludedTotal=${excluded.size}" }
+
+        payload.put("message_records", queryMessageRecords(startEpoch, endEpoch, excluded))
+        payload.put("contact_changes", queryContactChanges(startEpoch, endEpoch, excluded))
+        payload.put("moments", queryMoments(startEpoch, endEpoch, excluded))
 
         val delivery = JSONObject()
         val fileName = "wechat_stats_$dateText.json"
@@ -292,7 +275,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
      * A) One row per (conversation, local hour, direction, readable message type).
      * Group member identities are intentionally not split out; the conversation wxid is kept plain.
      */
-    private fun queryMessageRecords(startEpoch: Long, endEpoch: Long): JSONArray {
+    private fun queryMessageRecords(startEpoch: Long, endEpoch: Long, excluded: Set<String>): JSONArray {
         // WeChat builds may store message.createTime in seconds or milliseconds; match both.
         val rows = WeDatabaseApi.executeQuery(
             "SELECT talker, isSend, type, createTime FROM message " +
@@ -309,10 +292,15 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         }
         val keyToCount = LinkedHashMap<MessageKey, Long>()
         val talkers = HashSet<String>()
+        var filteredRows = 0
 
         for (row in rows) {
             val talker = rowStr(row, "talker")
             if (talker.isEmpty()) continue
+            if (talker in excluded) {
+                filteredRows++
+                continue
+            }
             talkers.add(talker)
             val rawCreated = rowLong(row, "createTime")
             val created = if (rawCreated > 100_000_000_000L) rawCreated / 1000L else rawCreated
@@ -345,12 +333,12 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
             obj.put("message_count", count)
             array.put(obj)
         }
-        debugLog { "message groups=${keyToCount.size} talkers=${talkers.size} types=${keyToCount.map { it.key.messageType }.distinct()}" }
+        debugLog { "message groups=${keyToCount.size} talkers=${talkers.size} filteredRows=$filteredRows types=${keyToCount.map { it.key.messageType }.distinct()}" }
         return array
     }
 
     /** B) Newly added real friends whose rcontact.createTime falls in the report day. */
-    private fun queryContactChanges(startEpoch: Long, endEpoch: Long): JSONArray {
+    private fun queryContactChanges(startEpoch: Long, endEpoch: Long, excluded: Set<String>): JSONArray {
         val rows = WeDatabaseApi.executeQuery(
             """SELECT username, conRemark, nickname FROM rcontact
                WHERE createTime BETWEEN ? AND ?
@@ -363,7 +351,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         val array = JSONArray()
         for (row in rows) {
             val wxid = rowStr(row, "username")
-            if (wxid.isEmpty()) continue
+            if (wxid.isEmpty() || wxid in excluded) continue
             val remark = rowStr(row, "conRemark")
             val nickname = rowStr(row, "nickname")
             val obj = JSONObject()
@@ -377,7 +365,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
     }
 
     /** C) One row per (author, moment type); protobuf content is parsed in memory, never exported. */
-    private fun queryMoments(startEpoch: Long, endEpoch: Long): JSONArray {
+    private fun queryMoments(startEpoch: Long, endEpoch: Long, excluded: Set<String>): JSONArray {
         val array = JSONArray()
         if (!WeMomentsApi.isActive) return array
         val columns = runCatching {
@@ -399,7 +387,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
                 while (cursor.moveToNext()) {
                     rawRows++
                     val wxid = cursor.getString(0).orEmpty()
-                    if (wxid.isEmpty()) continue
+                    if (wxid.isEmpty() || wxid in excluded) continue
                     owners.add(wxid)
                     var isBlob = false
                     val bytes = when (cursor.getType(1)) {
@@ -522,13 +510,37 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         if (BuildConfig.DEBUG) WeLogger.d(TAG, block())
     }
 
-    private fun isValidWebhookUrl(raw: String): Boolean {
+    fun isValidWebhookUrl(raw: String): Boolean {
         if (raw.isBlank()) return false
         return runCatching {
             val uri = URL(raw)
             (uri.protocol == "https" || uri.protocol == "http") && !uri.host.isNullOrEmpty()
         }.getOrDefault(false)
     }
+
+    /** Parses the user-configured blacklist into a set of plain wxids. */
+    fun parseBlacklist(raw: String = blacklist): Set<String> =
+        raw.split(Regex("[,\\n\\r;；\\s]+"))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toSet()
+
+    /** wxids whose `rconversation.parentRef` puts them in WeChat's folded / hidden chats. */
+    fun foldedConversationWxIds(): Set<String> {
+        if (!excludeFolded || !WeDatabaseApi.isReady) return emptySet()
+        val marks = FOLDED_PARENT_REFS.joinToString(",") { "?" }
+        return runCatching {
+            WeDatabaseApi.executeQuery(
+                "SELECT username FROM rconversation WHERE parentRef IN ($marks)",
+                FOLDED_PARENT_REFS.toTypedArray<Any>(),
+            ).mapNotNull { rowStr(it, "username").ifEmpty { null } }.toSet()
+        }.getOrElse {
+            WeLogger.w(TAG, "failed to query folded conversations", it)
+            emptySet()
+        }
+    }
+
+    private fun excludedWxIds(): Set<String> = parseBlacklist() + foldedConversationWxIds()
 
     private data class WebhookResult(val success: Boolean, val httpCode: Int, val message: String)
 
@@ -587,113 +599,29 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
     )
 
     // -----------------------------------------------------------------------------------------
-    // Settings UI (mirrors CustomChatInputBarPlaceholderText / LogsPager patterns)
+    // Settings entry — opens the full-page DailyStatsSettingsPager (no dialog)
     // -----------------------------------------------------------------------------------------
 
     override fun onClick(context: ComponentActivity) {
-        showSettings(context)
+        context.startActivity(
+            Intent(context, SettingsActivity::class.java)
+                .putExtra(EXTRA_INITIAL_ROUTE, SettingsActivity.ROUTE_DAILY_STATS)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
     }
 
-    private fun showSettings(context: ComponentActivity) {
-        showComposeDialog(context) {
-            var urlInput by remember { mutableStateOf(webhookUrl) }
-            var reportOn by remember { mutableStateOf(reportEnabled) }
-            var webhookOn by remember { mutableStateOf(webhookEnabled) }
-            val scope = rememberCoroutineScope()
-
-            val msgInvalidUrl = stringResource(R.string.daily_stats_webhook_hint)
-            val msgSaved = stringResource(R.string.action_save)
-            val msgGenerating = stringResource(R.string.daily_stats_toast_generating)
-            val msgGenerated = stringResource(R.string.daily_stats_toast_generated)
-
-            AlertDialogContent(
-                title = { Text(stringResource(R.string.daily_stats_dialog_title)) },
-                text = {
-                    DefaultColumn {
-                        SettingsToggle(
-                            label = stringResource(R.string.daily_stats_enable_report),
-                            checked = reportOn,
-                            onCheckedChange = { reportOn = it; reportEnabled = it },
-                        )
-                        SettingsToggle(
-                            label = stringResource(R.string.daily_stats_enable_webhook),
-                            checked = webhookOn,
-                            onCheckedChange = { webhookOn = it; webhookEnabled = it },
-                        )
-                        OutlinedTextField(
-                            value = urlInput,
-                            onValueChange = { urlInput = it },
-                            label = { Text(stringResource(R.string.daily_stats_webhook_label)) },
-                            placeholder = { Text(stringResource(R.string.daily_stats_webhook_hint)) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Text(
-                            text = "${stringResource(R.string.daily_stats_last_status)}: " +
-                                lastStatus.ifEmpty { stringResource(R.string.daily_stats_none) },
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(onClick = {
-                                val trimmed = urlInput.trim()
-                                if (trimmed.isNotEmpty() && !isValidWebhookUrl(trimmed)) {
-                                    showToast(context, msgInvalidUrl)
-                                    return@TextButton
-                                }
-                                webhookUrl = trimmed
-                                showToast(context, msgSaved)
-                                onDismiss()
-                            }) {
-                                Text(msgSaved)
-                            }
-                            Spacer(Modifier.width(4.dp))
-                            TextButton(onClick = {
-                                showToast(context, msgGenerating)
-                                scope.launch(Dispatchers.IO) {
-                                    maybeGenerate(force = true)
-                                    showToastSuspend(context, msgGenerated)
-                                }
-                            }) {
-                                Text(stringResource(R.string.daily_stats_generate_now))
-                            }
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(onClick = {
-                                onDismiss()
-                                context.startActivity(
-                                    Intent(context, SettingsActivity::class.java)
-                                        .putExtra(EXTRA_INITIAL_TAB, 2)
-                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                                )
-                            }) {
-                                Text(stringResource(R.string.daily_stats_view_log))
-                            }
-                            Spacer(Modifier.width(4.dp))
-                            TextButton(onClick = { shareLatestReport(context) }) {
-                                Text(stringResource(R.string.daily_stats_share_report))
-                            }
-                        }
-                    }
-                },
-                dismissButton = {
-                    TextButton(onDismiss) { Text(stringResource(R.string.dialog_close)) }
-                },
-            )
+    /** Forces a fresh report for today on the single IO thread and shows a toast. */
+    fun generateNow(context: Context) {
+        showToast(context, context.getString(R.string.daily_stats_toast_generating))
+        ioExecutor.execute {
+            if (inFlight.compareAndSet(false, true)) {
+                runQuietly { generateForDate(force = true) }
+                showToast(context, context.getString(R.string.daily_stats_toast_generated))
+            }
         }
     }
 
-    @Composable
-    private fun SettingsToggle(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(label, modifier = Modifier.weight(1f))
-            Switch(checked = checked, onCheckedChange = onCheckedChange)
-        }
-    }
-
-    private fun shareLatestReport(context: Context) {
+    fun shareLatestReport(context: Context) {
         val latest = runCatching {
             java.io.File(reportsDir().toString()).listFiles()
                 ?.filter { it.isFile && it.name.startsWith("wechat_stats_") && it.name.endsWith(".json") }
