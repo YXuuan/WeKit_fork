@@ -4025,14 +4025,9 @@
     <string name="daily_stats_last_status">上次狀態</string>
     <string name="daily_stats_none">暫無</string>
     <string name="daily_stats_generate_now">立即產生</string>
-    <string name="daily_stats_view_log">檢視狀態日誌</string>
-    <string name="daily_stats_export_log">匯出狀態日誌</string>
+    <string name="daily_stats_view_log">檢視模組日誌</string>
     <string name="daily_stats_share_report">分享最新 JSON</string>
-    <string name="daily_stats_log_title">投遞狀態日誌</string>
-    <string name="daily_stats_log_empty">暫無狀態日誌。</string>
     <string name="daily_stats_toast_generating">正在產生每日報表…</string>
     <string name="daily_stats_toast_generated">每日報表已產生</string>
-    <string name="daily_stats_toast_exported">狀態日誌已匯出</string>
-    <string name="daily_stats_toast_export_failed">匯出狀態日誌失敗</string>
     <string name="daily_stats_toast_no_report">找不到報表檔案</string>
 </resources>

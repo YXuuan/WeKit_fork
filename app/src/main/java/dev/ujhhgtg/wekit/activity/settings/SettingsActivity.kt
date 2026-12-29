@@ -38,6 +38,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -194,6 +195,9 @@ val NEW_FEATURE_ITEMS: List<BaseFeature>
 //  Root: three-tab pager + floating bottom bar, with category drill-down
 // ---------------------------------------------------------------------------
 
+/** Optional initial tab index for deep links into LogsPager (index 2). */
+const val EXTRA_INITIAL_TAB = "wekit_initial_tab"
+
 /** Navigation targets for the Settings activity's stack. */
 @Serializable
 sealed interface SettingsRoute : NavKey {
@@ -209,7 +213,12 @@ sealed interface SettingsRoute : NavKey {
 private fun SettingsRoot(onFinish: () -> Unit) {
     val backStack = rememberNavBackStack<SettingsRoute>(SettingsRoute.Main)
     val navigator = remember(backStack) { Navigator(backStack) }
-    val pagerState = rememberPagerState(pageCount = { TAB_ITEMS.size })
+    val initialTab = (LocalContext.current as? ComponentActivity)
+        ?.intent?.getIntExtra(EXTRA_INITIAL_TAB, 0) ?: 0
+    val pagerState = rememberPagerState(
+        initialPage = initialTab.coerceIn(0, TAB_ITEMS.size - 1),
+        pageCount = { TAB_ITEMS.size },
+    )
     val scope = rememberCoroutineScope()
 
     CompositionLocalProvider(LocalNavigator provides navigator) {

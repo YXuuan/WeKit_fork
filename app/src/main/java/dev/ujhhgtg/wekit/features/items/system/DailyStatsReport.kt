@@ -6,17 +6,10 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import androidx.activity.ComponentActivity
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -30,18 +23,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
-import androidx.lifecycle.lifecycleScope
 import dev.ujhhgtg.wekit.R
-import dev.ujhhgtg.wekit.activity.TransparentActivity
+import dev.ujhhgtg.wekit.activity.settings.SettingsActivity
 import dev.ujhhgtg.wekit.data.KvStore.prefOption
 import dev.ujhhgtg.wekit.features.api.core.WeApi
 import dev.ujhhgtg.wekit.features.api.core.WeDatabaseApi
 import dev.ujhhgtg.wekit.features.api.core.WeDatabaseListenerApi
 import dev.ujhhgtg.wekit.features.api.core.models.MessageType
+import dev.ujhhgtg.wekit.features.api.net.models.protobuf.TimelineObjectProto
 import dev.ujhhgtg.wekit.features.api.ui.WeMomentsApi
 import dev.ujhhgtg.wekit.features.core.ClickableFeature
 import dev.ujhhgtg.wekit.features.core.FeatureCategoryIds
@@ -54,20 +45,18 @@ import dev.ujhhgtg.wekit.utils.WeLogger
 import dev.ujhhgtg.wekit.utils.android.showToast
 import dev.ujhhgtg.wekit.utils.android.showToastSuspend
 import dev.ujhhgtg.wekit.utils.fs.KnownPaths
-import dev.ujhhgtg.wekit.utils.fs.copyTo
 import dev.ujhhgtg.wekit.utils.fs.createDirsSafe
 import dev.ujhhgtg.wekit.utils.fs.moveReplacing
 import dev.ujhhgtg.wekit.utils.strings.isGroupChatWxId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import kotlinx.serialization.protobuf.ProtoBuf
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.file.Path
 import java.time.LocalDate
-import java.time.LocalDateTime
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -77,7 +66,6 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.io.path.div
 import kotlin.io.path.isRegularFile
-import kotlin.io.path.readLines
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
 
@@ -106,13 +94,10 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
     private const val TAG = "DailyStatsReport"
     private const val SCHEMA_VERSION = "2.0"
     private const val REPORT_DIR = "reports"
-    private const val STATUS_LOG_NAME = "delivery.log"
-    private const val MAX_STATUS_LINES = 300
     private const val STARTUP_CHECK_DELAY_SECONDS = 5L
     private const val DISPLAY_NAME_BATCH_SIZE = 400
 
     private val REPORT_ZONE: ZoneId = ZoneId.of("Asia/Shanghai")
-    private val STATUS_TIME_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
 
     private var reportEnabled by prefOption("daily_stats_enabled", true)
     private var webhookEnabled by prefOption("daily_stats_webhook_enabled", false)
@@ -300,10 +285,17 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
      * Group member identities are intentionally not split out; the conversation wxid is kept plain.
      */
     private fun queryMessageRecords(startEpoch: Long, endEpoch: Long): JSONArray {
+        // WeChat builds may store message.createTime in seconds or milliseconds; match both.
         val rows = WeDatabaseApi.executeQuery(
-            "SELECT talker, isSend, type, createTime FROM message WHERE createTime BETWEEN ? AND ?",
-            arrayOf<Any>(startEpoch, endEpoch),
+            "SELECT talker, isSend, type, createTime FROM message " +
+                "WHERE (createTime BETWEEN ? AND ?) OR (createTime BETWEEN ? AND ?)",
+            arrayOf<Any>(startEpoch, endEpoch, startEpoch * 1000L, endEpoch * 1000L),
         )
+        WeLogger.i(TAG, "message rows=${rows.size} window=[$startEpoch,$endEpoch]")
+        if (rows.isNotEmpty()) {
+            val times = rows.map { rowLong(it, "createTime") }
+            WeLogger.i(TAG, "message createTime min=${times.minOrNull()} max=${times.maxOrNull()}")
+        }
         val keyToCount = LinkedHashMap<MessageKey, Long>()
         val talkers = HashSet<String>()
 
@@ -311,9 +303,9 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
             val talker = rowStr(row, "talker")
             if (talker.isEmpty()) continue
             talkers.add(talker)
-            val created = rowLong(row, "createTime")
-            // Both timestamps are epoch seconds; startEpoch is local 00:00, so the difference
-            // is already the elapsed local seconds and needs no additional zone offset.
+            val rawCreated = rowLong(row, "createTime")
+            val created = if (rawCreated > 100_000_000_000L) rawCreated / 1000L else rawCreated
+            // startEpoch is local 00:00 in seconds, so the elapsed seconds give the local hour.
             val hour = (((created - startEpoch) / 3600L) % 24L).let {
                 ((it + 24L) % 24L).toInt()
             }
@@ -371,44 +363,80 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         return array
     }
 
-    /** C) Moments posts created in the report day; style is derived inside SQLite without exporting text. */
+    /** C) One row per (author, moment type); protobuf content is parsed in memory, never exported. */
     private fun queryMoments(startEpoch: Long, endEpoch: Long): JSONArray {
         val array = JSONArray()
         if (!WeMomentsApi.isActive) return array
         val columns = runCatching {
             WeMomentsApi.rawQuerySnsInfo("SELECT * FROM SnsInfo LIMIT 1").use { it.columnNames.toSet() }
-        }.getOrNull() ?: return array
-        if (!columns.contains("createTime") || !columns.contains("userName")) return array
+        }.getOrDefault(emptySet())
+        if (!columns.contains("createTime") || !columns.contains("userName") || !columns.contains("content")) return array
 
-        val snsIdExpr = if (columns.contains("snsId")) "snsId" else "rowid"
-        val contentLengthExpr = if (columns.contains("content")) "length(content)" else "0"
-        val styleExpr = if (columns.contains("content")) {
-            "CASE WHEN instr(content, '<video>') > 0 THEN 'video' " +
-                "WHEN instr(content, '<media>') > 0 THEN 'photo' " +
-                "WHEN instr(content, '<link>') > 0 THEN 'link' ELSE 'text' END"
-        } else {
-            "'unknown'"
-        }
-        val sql = "SELECT $snsIdExpr AS sns_id, userName AS owner_wxid, createTime AS created_at, " +
-            "$contentLengthExpr AS content_length, $styleExpr AS content_style " +
-            "FROM SnsInfo WHERE createTime BETWEEN ? AND ? ORDER BY createTime ASC"
-
+        val sql = "SELECT userName AS owner_wxid, content FROM SnsInfo " +
+            "WHERE createTime BETWEEN ? AND ? ORDER BY createTime ASC"
+        val keyToCount = LinkedHashMap<MomentKey, Long>()
+        val owners = HashSet<String>()
         runCatching {
             WeMomentsApi.rawQuerySnsInfo(sql, arrayOf(startEpoch.toString(), endEpoch.toString())).use { cursor ->
                 while (cursor.moveToNext()) {
-                    val rawId = cursor.getString(0).orEmpty()
-                    val obj = JSONObject()
-                    val numericId = rawId.toLongOrNull()
-                    if (numericId != null) obj.put("sns_id", numericId) else obj.put("sns_id", rawId)
-                    obj.put("owner_wxid", cursor.getString(1).orEmpty())
-                    obj.put("created_at", cursor.getLong(2))
-                    obj.put("content_length", cursor.getLong(3))
-                    obj.put("content_style", cursor.getString(4).orEmpty())
-                    array.put(obj)
+                    val wxid = cursor.getString(0).orEmpty()
+                    if (wxid.isEmpty()) continue
+                    owners.add(wxid)
+                    val bytes = when (cursor.getType(1)) {
+                        android.database.Cursor.FIELD_TYPE_BLOB -> cursor.getBlob(1)
+                        android.database.Cursor.FIELD_TYPE_NULL -> null
+                        else -> cursor.getString(1)?.toByteArray(Charsets.UTF_8)
+                    }
+                    val key = MomentKey(wxid, momentTypeOf(bytes))
+                    keyToCount[key] = (keyToCount[key] ?: 0L) + 1L
                 }
             }
         }.onFailure { WeLogger.w(TAG, "failed to query Moments for daily report", it) }
+
+        val displayNames = loadDisplayNames(owners)
+        val sorted = keyToCount.entries.sortedWith(
+            compareBy<MutableMap.MutableEntry<MomentKey, Long>> { it.key.wxid }
+                .thenBy { it.key.momentType }
+        )
+        for ((key, count) in sorted) {
+            val obj = JSONObject()
+            obj.put("wxid", key.wxid)
+            obj.put("display_name", displayNames[key.wxid] ?: key.wxid)
+            obj.put("moment_type", key.momentType)
+            obj.put("post_count", count)
+            array.put(obj)
+        }
+        WeLogger.i(TAG, "moment groups=${keyToCount.size} authors=${owners.size}")
         return array
+    }
+
+    /** Maps TimelineObject.ContentObj.type (the Moments style code) to a readable label. */
+    private fun momentTypeOf(bytes: ByteArray?): String {
+        if (bytes == null || bytes.isEmpty()) return "unknown"
+        val style = runCatching {
+            ProtoBuf.decodeFromByteArray<TimelineObjectProto>(bytes).contentObj?.type
+        }.getOrNull()
+        return when (style) {
+            1 -> "photo"
+            2 -> "text"
+            3 -> "link"
+            4 -> "music"
+            7, 15 -> "video"
+            28, 34 -> "channels"
+            null -> fallbackMomentType(bytes)
+            else -> "other"
+        }
+    }
+
+    /** Legacy XML-format fallback; protobuf is the primary format on WeChat 8.x. */
+    private fun fallbackMomentType(bytes: ByteArray): String {
+        val text = runCatching { bytes.toString(Charsets.UTF_8) }.getOrDefault("")
+        return when {
+            text.contains("<video>") || text.contains("<video ") -> "video"
+            text.contains("<media>") || text.contains("<media ") -> "photo"
+            text.contains("<link>") || text.contains("<link ") -> "link"
+            else -> "unknown"
+        }
     }
 
     private fun loadDisplayNames(wxids: Set<String>): Map<String, String> {
@@ -451,15 +479,9 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
 
     private fun reportsDir(): Path = (KnownPaths.moduleRoot / REPORT_DIR).createDirsSafe()
 
+    /** Status events go through the module-wide WeLogger so LogsPager shows them uniformly. */
     private fun appendStatus(dateText: String, event: String, detail: String) {
-        val line = "${LocalDateTime.now(REPORT_ZONE).format(STATUS_TIME_FMT)} | $dateText | $event | $detail"
-        runCatching {
-            val path = reportsDir() / STATUS_LOG_NAME
-            val previous = if (path.isRegularFile()) path.readLines() else emptyList()
-            (previous + line).takeLast(MAX_STATUS_LINES).let { kept ->
-                path.writeText(kept.joinToString("\n") + "\n", Charsets.UTF_8)
-            }
-        }.onFailure { WeLogger.w(TAG, "failed to append status log", it) }
+        WeLogger.i(TAG, "[$dateText] $event $detail")
         lastStatus = "$dateText | $event | $detail"
     }
 
@@ -517,6 +539,11 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         val messageType: String,
     )
 
+    private data class MomentKey(
+        val wxid: String,
+        val momentType: String,
+    )
+
     // -----------------------------------------------------------------------------------------
     // Settings UI (mirrors CustomChatInputBarPlaceholderText / LogsPager patterns)
     // -----------------------------------------------------------------------------------------
@@ -530,42 +557,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
             var urlInput by remember { mutableStateOf(webhookUrl) }
             var reportOn by remember { mutableStateOf(reportEnabled) }
             var webhookOn by remember { mutableStateOf(webhookEnabled) }
-            var showLog by remember { mutableStateOf(false) }
             val scope = rememberCoroutineScope()
-
-            if (showLog) {
-                val logText = remember(showLog) {
-                    runCatching {
-                        val path = reportsDir() / STATUS_LOG_NAME
-                        if (path.isRegularFile()) path.readText(Charsets.UTF_8) else ""
-                    }.getOrDefault("")
-                }
-                AlertDialogContent(
-                    title = { Text(stringResource(R.string.daily_stats_log_title)) },
-                    text = {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 420.dp)
-                                .verticalScroll(rememberScrollState()),
-                        ) {
-                            if (logText.isBlank()) {
-                                Text(stringResource(R.string.daily_stats_log_empty))
-                            } else {
-                                SelectionContainer {
-                                    Text(logText, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
-                                }
-                            }
-                        }
-                    },
-                    confirmButton = {
-                        TextButton(onClick = { showLog = false }) {
-                            Text(stringResource(R.string.dialog_close))
-                        }
-                    },
-                )
-                return@showComposeDialog
-            }
 
             val msgInvalidUrl = stringResource(R.string.daily_stats_webhook_hint)
             val msgSaved = stringResource(R.string.action_save)
@@ -624,12 +616,15 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
                             }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(onClick = { showLog = true }) {
+                            TextButton(onClick = {
+                                onDismiss()
+                                context.startActivity(
+                                    Intent(context, SettingsActivity::class.java)
+                                        .putExtra(SettingsActivity.EXTRA_INITIAL_TAB, 2)
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                )
+                            }) {
                                 Text(stringResource(R.string.daily_stats_view_log))
-                            }
-                            Spacer(Modifier.width(4.dp))
-                            TextButton(onClick = { exportStatusLog(context) }) {
-                                Text(stringResource(R.string.daily_stats_export_log))
                             }
                             Spacer(Modifier.width(4.dp))
                             TextButton(onClick = { shareLatestReport(context) }) {
@@ -653,34 +648,6 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         ) {
             Text(label, modifier = Modifier.weight(1f))
             Switch(checked = checked, onCheckedChange = onCheckedChange)
-        }
-    }
-
-    private fun exportStatusLog(context: Context) {
-        val path = reportsDir() / STATUS_LOG_NAME
-        if (!path.isRegularFile()) {
-            showToast(context, context.getString(R.string.daily_stats_log_empty))
-            return
-        }
-        val exportedMessage = context.getString(R.string.daily_stats_toast_exported)
-        val failedMessage = context.getString(R.string.daily_stats_toast_export_failed)
-        TransparentActivity.launch(context) {
-            val launcher = registerForActivityResult(
-                ActivityResultContracts.CreateDocument("text/plain"),
-            ) { uri ->
-                if (uri == null) {
-                    finish()
-                    return@registerForActivityResult
-                }
-                lifecycleScope.launch(Dispatchers.IO) {
-                    val ok = runCatching {
-                        contentResolver.openOutputStream(uri, "w")!!.use { out -> path.copyTo(out) }
-                    }.isSuccess
-                    showToastSuspend(context, if (ok) exportedMessage else failedMessage)
-                    withContext(Dispatchers.Main) { finish() }
-                }
-            }
-            launcher.launch(STATUS_LOG_NAME)
         }
     }
 

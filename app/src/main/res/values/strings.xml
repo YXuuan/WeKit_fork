@@ -4035,14 +4035,9 @@
     <string name="daily_stats_last_status">Last status</string>
     <string name="daily_stats_none">None</string>
     <string name="daily_stats_generate_now">Generate now</string>
-    <string name="daily_stats_view_log">View status log</string>
-    <string name="daily_stats_export_log">Export status log</string>
+    <string name="daily_stats_view_log">View module logs</string>
     <string name="daily_stats_share_report">Share latest JSON</string>
-    <string name="daily_stats_log_title">Delivery status log</string>
-    <string name="daily_stats_log_empty">No status log yet.</string>
     <string name="daily_stats_toast_generating">Generating daily report…</string>
     <string name="daily_stats_toast_generated">Daily report generated</string>
-    <string name="daily_stats_toast_exported">Status log exported</string>
-    <string name="daily_stats_toast_export_failed">Failed to export status log</string>
     <string name="daily_stats_toast_no_report">No report file found</string>
 </resources>
