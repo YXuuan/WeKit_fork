@@ -79,7 +79,6 @@ import kotlin.io.path.div
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.readLines
 import kotlin.io.path.readText
-import kotlin.io.path.toFile
 import kotlin.io.path.writeText
 
 /**
@@ -687,7 +686,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
 
     private fun shareLatestReport(context: Context) {
         val latest = runCatching {
-            reportsDir().toFile().listFiles()
+            java.io.File(reportsDir().toString()).listFiles()
                 ?.filter { it.isFile && it.name.startsWith("wechat_stats_") && it.name.endsWith(".json") }
                 ?.maxByOrNull { it.name }
         }.getOrNull()
