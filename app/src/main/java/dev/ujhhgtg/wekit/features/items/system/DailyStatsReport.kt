@@ -26,6 +26,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import dev.ujhhgtg.wekit.R
+import dev.ujhhgtg.wekit.BuildConfig
 import dev.ujhhgtg.wekit.activity.settings.SettingsActivity
 import dev.ujhhgtg.wekit.data.KvStore.prefOption
 import dev.ujhhgtg.wekit.features.api.core.WeApi
@@ -121,6 +122,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         cachedLastDate = lastReportDate
         cachedPendingDelivery = pendingDelivery
         WeDatabaseListenerApi.addListener(this)
+        debugLog { "onEnable lastDate=$lastReportDate pending=$pendingDelivery enabled=$reportEnabled" }
         ioExecutor.schedule({ maybeGenerate() }, STARTUP_CHECK_DELAY_SECONDS, TimeUnit.SECONDS)
     }
 
@@ -130,6 +132,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
 
     override fun onInsert(table: String, values: ContentValues) {
         if (table != "message") return
+        debugLog { "onInsert message cachedLastDate=$cachedLastDate" }
         // Fast path: no KvStore or database reads on the host's insert hook.
         maybeGenerate()
     }
@@ -140,6 +143,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
     fun maybeGenerate(force: Boolean = false) {
         if (!force && !reportEnabled) return
         val today = LocalDate.now(REPORT_ZONE).toString()
+        debugLog { "maybeGenerate force=$force today=$today cachedLastDate=$cachedLastDate pending=${cachedPendingDelivery.isNotEmpty()} inFlight=${inFlight.get()}" }
         if (!force) {
             val pending = cachedPendingDelivery
             if (today == cachedLastDate) {
@@ -180,6 +184,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         val date = LocalDate.now(REPORT_ZONE)
         val dateText = date.toString()
         val pending = cachedPendingDelivery
+        debugLog { "generateForDate date=$dateText force=$force dbReady=${WeDatabaseApi.isReady} webhookEnabled=$webhookEnabled momentsActive=${WeMomentsApi.isActive}" }
 
         if (!force && pending.isNotEmpty()) {
             retryDelivery(pending)
@@ -239,6 +244,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
             tmp.writeText(jsonText, Charsets.UTF_8)
             tmp.moveReplacing(dir / fileName)
         }.isFailure.not()
+        debugLog { "wrote report=$fileName bytes=${jsonText.length} written=$written" }
 
         if (!written) {
             appendStatus(dateText, "generate", "write_failed")
@@ -292,9 +298,12 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
             arrayOf<Any>(startEpoch, endEpoch, startEpoch * 1000L, endEpoch * 1000L),
         )
         WeLogger.i(TAG, "message rows=${rows.size} window=[$startEpoch,$endEpoch]")
-        if (rows.isNotEmpty()) {
+        debugLog {
             val times = rows.map { rowLong(it, "createTime") }
-            WeLogger.i(TAG, "message createTime min=${times.minOrNull()} max=${times.maxOrNull()}")
+            val seconds = times.count { it <= 100_000_000_000L }
+            "message createTime min=${times.minOrNull()} max=${times.maxOrNull()} " +
+                "unit_seconds=$seconds unit_millis=${times.size - seconds} " +
+                "ms_window=[${startEpoch * 1000L},${endEpoch * 1000L}]"
         }
         val keyToCount = LinkedHashMap<MessageKey, Long>()
         val talkers = HashSet<String>()
@@ -334,6 +343,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
             obj.put("message_count", count)
             array.put(obj)
         }
+        debugLog { "message groups=${keyToCount.size} talkers=${talkers.size} types=${keyToCount.map { it.key.messageType }.distinct()}" }
         return array
     }
 
@@ -360,6 +370,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
             obj.put("change_type", "added")
             array.put(obj)
         }
+        debugLog { "contact_changes rows=${rows.size} window=[$startEpoch,$endEpoch]" }
         return array
     }
 
@@ -370,28 +381,45 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         val columns = runCatching {
             WeMomentsApi.rawQuerySnsInfo("SELECT * FROM SnsInfo LIMIT 1").use { it.columnNames.toSet() }
         }.getOrDefault(emptySet())
+        debugLog { "SnsInfo columns=${columns.sorted()}" }
         if (!columns.contains("createTime") || !columns.contains("userName") || !columns.contains("content")) return array
 
         val sql = "SELECT userName AS owner_wxid, content FROM SnsInfo " +
             "WHERE createTime BETWEEN ? AND ? ORDER BY createTime ASC"
         val keyToCount = LinkedHashMap<MomentKey, Long>()
         val owners = HashSet<String>()
+        var rawRows = 0
+        var blobRows = 0
+        var textRows = 0
+        var fallbackRows = 0
         runCatching {
             WeMomentsApi.rawQuerySnsInfo(sql, arrayOf(startEpoch.toString(), endEpoch.toString())).use { cursor ->
                 while (cursor.moveToNext()) {
+                    rawRows++
                     val wxid = cursor.getString(0).orEmpty()
                     if (wxid.isEmpty()) continue
                     owners.add(wxid)
+                    var isBlob = false
                     val bytes = when (cursor.getType(1)) {
-                        android.database.Cursor.FIELD_TYPE_BLOB -> cursor.getBlob(1)
+                        android.database.Cursor.FIELD_TYPE_BLOB -> {
+                            isBlob = true
+                            cursor.getBlob(1)
+                        }
                         android.database.Cursor.FIELD_TYPE_NULL -> null
                         else -> cursor.getString(1)?.toByteArray(Charsets.UTF_8)
                     }
-                    val key = MomentKey(wxid, momentTypeOf(bytes))
+                    if (isBlob) blobRows++ else textRows++
+                    val momentType = momentTypeOf(bytes)
+                    if (momentType == "unknown") fallbackRows++
+                    val key = MomentKey(wxid, momentType)
                     keyToCount[key] = (keyToCount[key] ?: 0L) + 1L
                 }
             }
         }.onFailure { WeLogger.w(TAG, "failed to query Moments for daily report", it) }
+        debugLog {
+            "moment rawRows=$rawRows blob=$blobRows text=$textRows unknown=$fallbackRows " +
+                "window=[$startEpoch,$endEpoch]"
+        }
 
         val displayNames = loadDisplayNames(owners)
         val sorted = keyToCount.entries.sortedWith(
@@ -407,6 +435,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
             array.put(obj)
         }
         WeLogger.i(TAG, "moment groups=${keyToCount.size} authors=${owners.size}")
+        debugLog { "moment groups=${keyToCount.size} authors=${owners.size} types=${keyToCount.map { it.key.momentType }.distinct()}" }
         return array
     }
 
@@ -430,6 +459,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
 
     /** Legacy XML-format fallback; protobuf is the primary format on WeChat 8.x. */
     private fun fallbackMomentType(bytes: ByteArray): String {
+        debugLog { "moment protobuf decode failed, XML fallback len=${bytes.size}" }
         val text = runCatching { bytes.toString(Charsets.UTF_8) }.getOrDefault("")
         return when {
             text.contains("<video>") || text.contains("<video ") -> "video"
@@ -485,6 +515,11 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         lastStatus = "$dateText | $event | $detail"
     }
 
+    /** Debug-only diagnostics; the lambda is not evaluated in release builds. */
+    private inline fun debugLog(block: () -> String) {
+        if (BuildConfig.DEBUG) WeLogger.d(TAG, block())
+    }
+
     private fun isValidWebhookUrl(raw: String): Boolean {
         if (raw.isBlank()) return false
         return runCatching {
@@ -496,6 +531,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
     private data class WebhookResult(val success: Boolean, val httpCode: Int, val message: String)
 
     private fun postWebhook(url: String, payload: String): WebhookResult {
+        val startedAt = System.currentTimeMillis()
         val connection = URL(url).openConnection() as HttpURLConnection
         connection.requestMethod = "POST"
         connection.connectTimeout = 8_000
@@ -515,6 +551,10 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
             val message = runCatching {
                 JSONObject(body).optString("message").ifEmpty { "http=$code" }
             }.getOrDefault("http=$code")
+            debugLog {
+                "webhook POST http=$code success=$success bytes=${payload.length} " +
+                    "duration=${System.currentTimeMillis() - startedAt}ms body=${body.take(120)}"
+            }
             WebhookResult(success, code, message.take(120))
         } finally {
             connection.disconnect()
