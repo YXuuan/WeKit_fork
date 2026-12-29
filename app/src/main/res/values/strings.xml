@@ -4025,4 +4025,24 @@
     <string name="moments_keyword_filter_keyword_off">No filter (show all)</string>
     <string name="moments_keyword_filter_section_block">Filter switch</string>
     <string name="moments_keyword_filter_section_match">Match rule</string>
+    <string name="feature_daily_stats_report_name">WeChat daily stats report</string>
+    <string name="feature_daily_stats_report_description">Generate one JSON report per day; optionally submit it via Webhook to WPS</string>
+    <string name="daily_stats_dialog_title">WeChat daily stats report</string>
+    <string name="daily_stats_enable_report">Generate daily report</string>
+    <string name="daily_stats_enable_webhook">Submit via Webhook</string>
+    <string name="daily_stats_webhook_label">Webhook URL</string>
+    <string name="daily_stats_webhook_hint">https://… (the URL itself is a write credential; do not share it)</string>
+    <string name="daily_stats_last_status">Last status</string>
+    <string name="daily_stats_none">None</string>
+    <string name="daily_stats_generate_now">Generate now</string>
+    <string name="daily_stats_view_log">View status log</string>
+    <string name="daily_stats_export_log">Export status log</string>
+    <string name="daily_stats_share_report">Share latest JSON</string>
+    <string name="daily_stats_log_title">Delivery status log</string>
+    <string name="daily_stats_log_empty">No status log yet.</string>
+    <string name="daily_stats_toast_generating">Generating daily report…</string>
+    <string name="daily_stats_toast_generated">Daily report generated</string>
+    <string name="daily_stats_toast_exported">Status log exported</string>
+    <string name="daily_stats_toast_export_failed">Failed to export status log</string>
+    <string name="daily_stats_toast_no_report">No report file found</string>
 </resources>

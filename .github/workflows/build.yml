@@ -109,9 +109,9 @@ jobs:
                   "https://api.github.com/repos/%s/releases/%d" % (repo, old_id),
                   headers={"Authorization": "token %s" % tok, "User-Agent": "ci"}, method="DELETE")
               urllib.request.urlopen(dreq).read()
-              print("deleted superseded release 1970.1")
+              print("deleted superseded release %s" % prev_tag)
           except Exception as e:
-              print("1970.1 release not present or already deleted:", e)
+              print("%s release not present or already deleted:" % prev_tag, e)
           EOF
 
       - name: Publish to GitHub Release
@@ -124,8 +124,8 @@ jobs:
             Built from commit ${{ github.sha }}.
 
             Assets:
-            - `WeKit_fork_git+<sha>_19702.apk` — release build (normal logs), install via LSPosed (rename to .zip for KernelSU)
-            - `WeKit_fork_git+<sha>_19702_debug.apk` — debug build (detailed debug logs), for troubleshooting
+            - `WeKit_fork_git+<sha>_${{ env.VERSION }}.apk` — release build (normal logs), install via LSPosed (rename to .zip for KernelSU)
+            - `WeKit_fork_git+<sha>_${{ env.VERSION }}_debug.apk` — debug build (detailed debug logs), for troubleshooting
           files: |
             WeKit_fork_git+*_${{ env.VERSION }}.apk
             WeKit_fork_git+*_${{ env.VERSION }}_debug.apk

@@ -4038,4 +4038,24 @@
     <string name="moments_keyword_filter_keyword_off">不过滤（显示全部）</string>
     <string name="moments_keyword_filter_section_block">过滤开关</string>
     <string name="moments_keyword_filter_section_match">匹配规则</string>
+    <string name="feature_daily_stats_report_name">微信每日统计报表</string>
+    <string name="feature_daily_stats_report_description">每日生成单文件统计 JSON，可选通过 Webhook 提交到 WPS</string>
+    <string name="daily_stats_dialog_title">微信每日统计报表</string>
+    <string name="daily_stats_enable_report">启用每日统计</string>
+    <string name="daily_stats_enable_webhook">启用 Webhook 提交</string>
+    <string name="daily_stats_webhook_label">Webhook 地址</string>
+    <string name="daily_stats_webhook_hint">https://…（地址等同写入凭证，请勿外泄）</string>
+    <string name="daily_stats_last_status">上次状态</string>
+    <string name="daily_stats_none">暂无</string>
+    <string name="daily_stats_generate_now">立即生成</string>
+    <string name="daily_stats_view_log">查看状态日志</string>
+    <string name="daily_stats_export_log">导出状态日志</string>
+    <string name="daily_stats_share_report">分享最新 JSON</string>
+    <string name="daily_stats_log_title">投递状态日志</string>
+    <string name="daily_stats_log_empty">暂无状态日志。</string>
+    <string name="daily_stats_toast_generating">正在生成每日报表…</string>
+    <string name="daily_stats_toast_generated">每日报表已生成</string>
+    <string name="daily_stats_toast_exported">状态日志已导出</string>
+    <string name="daily_stats_toast_export_failed">导出状态日志失败</string>
+    <string name="daily_stats_toast_no_report">未找到报表文件</string>
 </resources>
