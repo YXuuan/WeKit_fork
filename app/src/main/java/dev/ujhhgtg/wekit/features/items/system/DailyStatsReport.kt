@@ -10,6 +10,7 @@ import androidx.core.content.FileProvider
 import dev.ujhhgtg.wekit.BuildConfig
 import dev.ujhhgtg.wekit.R
 import dev.ujhhgtg.wekit.activity.settings.EXTRA_INITIAL_ROUTE
+import dev.ujhhgtg.wekit.activity.settings.ROUTE_DAILY_STATS
 import dev.ujhhgtg.wekit.activity.settings.SettingsActivity
 import dev.ujhhgtg.wekit.data.KvStore.prefOption
 import dev.ujhhgtg.wekit.features.api.core.WeApi
@@ -532,7 +533,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         return runCatching {
             WeDatabaseApi.executeQuery(
                 "SELECT username FROM rconversation WHERE parentRef IN ($marks)",
-                FOLDED_PARENT_REFS.toTypedArray<Any>(),
+                arrayOf<Any>(*FOLDED_PARENT_REFS),
             ).mapNotNull { rowStr(it, "username").ifEmpty { null } }.toSet()
         }.getOrElse {
             WeLogger.w(TAG, "failed to query folded conversations", it)
@@ -605,7 +606,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
     override fun onClick(context: ComponentActivity) {
         context.startActivity(
             Intent(context, SettingsActivity::class.java)
-                .putExtra(EXTRA_INITIAL_ROUTE, SettingsActivity.ROUTE_DAILY_STATS)
+                .putExtra(EXTRA_INITIAL_ROUTE, ROUTE_DAILY_STATS)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         )
     }
