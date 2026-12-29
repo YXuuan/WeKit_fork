@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import dev.ujhhgtg.wekit.R
 import dev.ujhhgtg.wekit.BuildConfig
+import dev.ujhhgtg.wekit.activity.settings.EXTRA_INITIAL_TAB
 import dev.ujhhgtg.wekit.activity.settings.SettingsActivity
 import dev.ujhhgtg.wekit.data.KvStore.prefOption
 import dev.ujhhgtg.wekit.features.api.core.WeApi
@@ -51,6 +52,7 @@ import dev.ujhhgtg.wekit.utils.fs.moveReplacing
 import dev.ujhhgtg.wekit.utils.strings.isGroupChatWxId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.serialization.decodeFromByteArray
 import kotlinx.serialization.protobuf.ProtoBuf
 import org.json.JSONArray
 import org.json.JSONObject
@@ -660,7 +662,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
                                 onDismiss()
                                 context.startActivity(
                                     Intent(context, SettingsActivity::class.java)
-                                        .putExtra(SettingsActivity.EXTRA_INITIAL_TAB, 2)
+                                        .putExtra(EXTRA_INITIAL_TAB, 2)
                                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                                 )
                             }) {
