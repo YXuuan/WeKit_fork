@@ -11,6 +11,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.stringResource
 import dev.ujhhgtg.wekit.BuildConfig
 import dev.ujhhgtg.wekit.R
+import dev.ujhhgtg.wekit.features.api.core.WeDatabaseApi
 import dev.ujhhgtg.wekit.features.api.core.WeDatabaseListenerApi
 import dev.ujhhgtg.wekit.features.core.ClickableFeature
 import dev.ujhhgtg.wekit.features.core.FeatureCategoryIds
@@ -1399,6 +1400,47 @@ object ApiServer : ClickableFeature() {
                 content = rawContent
             }
             textRes("ConvId='$talker',Sender='$sender',Type=$type,Content='$content'")
+        }
+
+        addTool(
+            name = "sample-message-types",
+            description = "Read-only aggregate of raw message.type codes and VoIP/app XML tag signatures " +
+                    "for the last N days. Returns counts and tag names only; no chat text or wxids.",
+            inputSchema = ToolSchema(
+                properties = buildJsonObject {
+                    addField("days", "Lookback window in days (1-90, default 7)", "integer")
+                },
+                required = emptyList()
+            )
+        ) { req ->
+            val days = (req.arguments?.get("days")?.jsonPrimitive?.intOrNull ?: 7).coerceIn(1, 90)
+            val endEpoch = System.currentTimeMillis() / 1000L
+            val startEpoch = endEpoch - days * 86400L
+            val window = arrayOf<Any>(startEpoch, endEpoch, startEpoch * 1000L, endEpoch * 1000L)
+            val byCode = WeDatabaseApi.executeQuery(
+                "SELECT type, COUNT(*) AS cnt FROM message " +
+                    "WHERE (createTime BETWEEN ? AND ?) OR (createTime BETWEEN ? AND ?) " +
+                    "GROUP BY type ORDER BY cnt DESC LIMIT 100",
+                window,
+            ).joinToString("\n") { "${it["type"]}=${it["cnt"]}" }
+            val sampleRows = WeDatabaseApi.executeQuery(
+                "SELECT type, content FROM message " +
+                    "WHERE type IN (?, ?, ?, ?) " +
+                    "AND ((createTime BETWEEN ? AND ?) OR (createTime BETWEEN ? AND ?)) " +
+                    "ORDER BY createTime DESC LIMIT 24",
+                arrayOf<Any>(50, 52, 53, 49, *window),
+            )
+            // Only XML tag names are emitted; no chat text, wxids, or payloads.
+            val tagRegex = Regex("<([A-Za-z0-9_.:-]+)[\\s/>]")
+            val signatures = sampleRows.map { row ->
+                val tags = tagRegex.findAll(row["content"]?.toString().orEmpty())
+                    .map { it.groupValues[1] }
+                    .toSet()
+                    .sorted()
+                    .joinToString("|")
+                "${row["type"]}:$tags"
+            }.distinct().joinToString("\n")
+            textRes("raw_type_counts:\n$byCode\n\ncontent_tag_signatures:\n$signatures")
         }
     }
 
