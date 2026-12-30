@@ -398,6 +398,40 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
             array.put(obj)
         }
         debugLog { "message groups=${keyToCount.size} talkers=${talkers.size} filteredRows=$filteredRows types=${keyToCount.map { it.key.messageType }.distinct()}" }
+        debugLog {
+            val byCode = rows.groupingBy { rowInt(it, "type") }.eachCount()
+                .toList().sortedByDescending { it.second }.take(40)
+            "message raw type codes=$byCode"
+        }
+        debugLog {
+            // Debug-only: sample XML tag names of VoIP / app rows to identify voice vs video call
+            // markers. No message text, wxid, or content payload is ever logged.
+            val samples = runCatching {
+                WeDatabaseApi.executeQuery(
+                    "SELECT type, content FROM message " +
+                        "WHERE type IN (?, ?, ?, ?) ORDER BY createTime DESC LIMIT 12",
+                    arrayOf<Any>(
+                        MessageType.VOIP.code,
+                        MessageType.VOIP_NOTIFY.code,
+                        MessageType.VOIP_INVITE.code,
+                        MessageType.APP.code,
+                    ),
+                )
+            }.getOrElse {
+                WeLogger.w(TAG, "debug voip/app tag sample failed", it)
+                emptyList()
+            }
+            val tagRegex = Regex("<([A-Za-z0-9_.:-]+)[\\s/>]")
+            val signatures = samples.map { row ->
+                val tags = tagRegex.findAll(rowStr(row, "content"))
+                    .map { it.groupValues[1] }
+                    .toSet()
+                    .sorted()
+                    .joinToString("|")
+                "${rowInt(row, "type")}:$tags"
+            }.distinct()
+            "message debug content tag signatures=$signatures"
+        }
         return array
     }
 
@@ -543,6 +577,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
     }
 
     private fun classifyMessageType(code: Int): String = when (code) {
+        MessageType.MOMENTS.code -> "moments"
         MessageType.TEXT.code, MessageType.QUOTE.code -> "text"
         MessageType.IMAGE.code -> "image"
         MessageType.VOICE.code -> "voice"
@@ -558,6 +593,20 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         MessageType.PAT.code -> "pat"
         MessageType.SYSTEM.code, MessageType.SYSTEM_NOTICE.code -> "system"
         MessageType.APP.code -> "app"
+        MessageType.FRIEND_VERIFY.code -> "friend_verify"
+        MessageType.CONTACT_RECOMMEND.code -> "contact_recommend"
+        // 50 / 52 / 53 are VoIP message, notification and invitation; the stored type alone
+        // does not distinguish voice from video calls. Refined once content markers are confirmed.
+        MessageType.VOIP.code, MessageType.VOIP_NOTIFY.code, MessageType.VOIP_INVITE.code -> "voip"
+        MessageType.STATUS.code -> "status"
+        MessageType.SERVICE.code -> "service"
+        MessageType.LINK.code -> "link"
+        MessageType.ACCOUNT_VIDEO.code -> "channels_video"
+        MessageType.VIDEO_ACCOUNT.code, MessageType.VIDEO_ACCOUNT_CARD.code,
+        MessageType.VIDEO_ACCOUNT_LIVE.code -> "channels"
+        MessageType.GROUP_NOTE.code -> "group_note"
+        MessageType.PRODUCT.code -> "product"
+        MessageType.MUSIC.code -> "music"
         else -> "other"
     }
 
