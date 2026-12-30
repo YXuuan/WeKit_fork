@@ -1423,24 +1423,54 @@ object ApiServer : ClickableFeature() {
                     "GROUP BY type ORDER BY cnt DESC LIMIT 100",
                 window,
             ).joinToString("\n") { "${it["type"]}=${it["cnt"]}" }
-            val sampleRows = WeDatabaseApi.executeQuery(
-                "SELECT type, content FROM message " +
-                    "WHERE type IN (?, ?, ?, ?) " +
-                    "AND ((createTime BETWEEN ? AND ?) OR (createTime BETWEEN ? AND ?)) " +
-                    "ORDER BY createTime DESC LIMIT 24",
-                arrayOf<Any>(50, 52, 53, 49, *window),
-            )
-            // Only XML tag names are emitted; no chat text, wxids, or payloads.
+            val distinctCodes = WeDatabaseApi.executeQuery(
+                "SELECT DISTINCT type FROM message " +
+                    "WHERE (createTime BETWEEN ? AND ?) OR (createTime BETWEEN ? AND ?) " +
+                    "ORDER BY type",
+                window,
+            ).mapNotNull { it["type"]?.toString()?.toIntOrNull() }.take(60)
+            // Only XML tag names, numeric enum markers and appmsg subtype codes are emitted;
+            // no chat text, wxids, or payloads.
             val tagRegex = Regex("<([A-Za-z0-9_.:-]+)[\\s/>]")
-            val signatures = sampleRows.map { row ->
-                val tags = tagRegex.findAll(row["content"]?.toString().orEmpty())
-                    .map { it.groupValues[1] }
+            val appmsgTypeRegex = Regex("<appmsg[\\s\\S]{0,600}?<type>(\\d+)</type>")
+            val numericTagRegex = Regex("<([A-Za-z0-9_.:-]+)>\\s*(\\d+)\\s*</\\1>")
+            val sigLines = ArrayList<String>()
+            val appmsgLines = ArrayList<String>()
+            for (code in distinctCodes) {
+                val rows = WeDatabaseApi.executeQuery(
+                    "SELECT content FROM message WHERE type = ? " +
+                        "AND ((createTime BETWEEN ? AND ?) OR (createTime BETWEEN ? AND ?)) " +
+                        "ORDER BY createTime DESC LIMIT 6",
+                    arrayOf<Any>(code, *window),
+                )
+                val tags = rows.map { row ->
+                    tagRegex.findAll(row["content"]?.toString().orEmpty())
+                        .map { it.groupValues[1] }.toSet().sorted().joinToString("|")
+                }.distinct().take(3)
+                if (tags.isNotEmpty()) sigLines += "$code:${tags.joinToString(" ;; ")}"
+                val subTypes = rows.mapNotNull { row ->
+                    appmsgTypeRegex.find(row["content"]?.toString().orEmpty())?.groupValues?.get(1)
+                }.groupingBy { it }.eachCount().toList().sortedByDescending { it.second }
+                if (subTypes.isNotEmpty()) {
+                    appmsgLines += "$code:${subTypes.joinToString(",") { "${it.first}=${it.second}" }}"
+                }
+            }
+            val voipIndicators = WeDatabaseApi.executeQuery(
+                "SELECT content FROM message WHERE type = ? " +
+                    "AND ((createTime BETWEEN ? AND ?) OR (createTime BETWEEN ? AND ?)) " +
+                    "ORDER BY createTime DESC LIMIT 40",
+                arrayOf<Any>(50, *window),
+            ).mapNotNull { row ->
+                val nums = numericTagRegex.findAll(row["content"]?.toString().orEmpty())
+                    .map { "${it.groupValues[1]}=${it.groupValues[2]}" }
                     .toSet()
-                    .sorted()
-                    .joinToString("|")
-                "${row["type"]}:$tags"
-            }.distinct().joinToString("\n")
-            textRes("raw_type_counts:\n$byCode\n\ncontent_tag_signatures:\n$signatures")
+                if (nums.isEmpty()) null else nums.joinToString(",")
+            }.groupingBy { it }.eachCount().toList().sortedByDescending { it.second }.take(12)
+                .joinToString("\n") { "${it.first} (x${it.second})" }
+            textRes("raw_type_counts:\n$byCode\n\ncontent_tag_signatures:\n" +
+                    sigLines.joinToString("\n") +
+                    "\n\nappmsg_subtypes:\n" + appmsgLines.joinToString("\n") +
+                    "\n\nvoip_numeric_tags:\n" + voipIndicators)
         }
     }
 
