@@ -17,6 +17,7 @@ import dev.ujhhgtg.wekit.features.api.core.WeApi
 import dev.ujhhgtg.wekit.features.api.core.WeDatabaseApi
 import dev.ujhhgtg.wekit.features.api.core.WeDatabaseListenerApi
 import dev.ujhhgtg.wekit.features.api.core.models.MessageType
+import dev.ujhhgtg.wekit.features.api.core.models.SelfProfileField
 import dev.ujhhgtg.wekit.features.api.net.models.protobuf.TimelineObjectProto
 import dev.ujhhgtg.wekit.features.api.ui.WeMomentsApi
 import dev.ujhhgtg.wekit.features.core.ClickableFeature
@@ -71,74 +72,29 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
     override val noSwitchWidget = true
 
     private const val TAG = "DailyStatsReport"
-    private const val SCHEMA_VERSION = "2.0"
+    private const val SCHEMA_VERSION = "2.1"
     private const val REPORT_DIR = "reports"
     private const val STARTUP_CHECK_DELAY_SECONDS = 5L
     private const val DISPLAY_NAME_BATCH_SIZE = 400
     private const val MAX_BACKFILL_DAYS = 7
     private const val RETRY_INTERVAL_MS = 10L * 60L * 1000L
-
-    const val CATEGORY_FOLDED = "folded"
-    const val CATEGORY_GROUP = "group"
-    const val CATEGORY_OFFICIAL = "official"
-    const val CATEGORY_SERVICE = "service"
-    const val CATEGORY_SINGLE = "single"
-    const val CATEGORY_NON_FRIEND = "non_friend"
-    val ALL_CATEGORIES = arrayOf(
-        CATEGORY_FOLDED, CATEGORY_GROUP, CATEGORY_OFFICIAL, CATEGORY_SERVICE,
-        CATEGORY_SINGLE, CATEGORY_NON_FRIEND,
-    )
-
-    const val MSG_FILTER_VOIP = "voip"
-    const val MSG_FILTER_SYSTEM = "system"
-    const val MSG_FILTER_CARDS = "cards"
-    const val MSG_FILTER_PAYMENTS = "payments"
-    val ALL_MSG_FILTERS = arrayOf(
-        MSG_FILTER_VOIP, MSG_FILTER_SYSTEM, MSG_FILTER_CARDS, MSG_FILTER_PAYMENTS,
-    )
-    val MSG_FILTER_TYPES: Map<String, Set<String>> = mapOf(
-        MSG_FILTER_VOIP to setOf("voip"),
-        MSG_FILTER_SYSTEM to setOf(
-            "system", "service", "friend_verify", "contact_recommend", "status",
-        ),
-        MSG_FILTER_CARDS to setOf(
-            "app", "channels", "channels_video", "channels_feed", "channels_live",
-            "link", "product", "music", "group_note", "card",
-        ),
-        MSG_FILTER_PAYMENTS to setOf("red_packet", "red_packet_cover", "transfer"),
-    )
-
-    /** WeChat's native folded-chat / hidden-chat containers in `rconversation.parentRef`. */
-    private val FOLDED_PARENT_REFS = arrayOf("message_fold", "conversationboxservice")
-
-    /** WeChat internal service / system conversation wxids. */
-    private val SERVICE_WXIDS = arrayOf(
-        "weixin", "filehelper", "newsapp", "fmessage", "qqmail", "tmessage", "notifymessage",
-    )
+    private const val MAX_RETRY_ATTEMPTS = 12
+    private val WEEKDAY_LABELS = arrayOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 
     private val REPORT_ZONE: ZoneId = ZoneId.of("Asia/Shanghai")
 
     var reportEnabled by prefOption("daily_stats_enabled", true)
     var webhookEnabled by prefOption("daily_stats_webhook_enabled", false)
     var webhookUrl by prefOption("daily_stats_webhook_url", "")
-    var excludeCategories by prefOption("daily_stats_exclude_categories", emptySet<String>())
-    var excludeMessageGroups by prefOption("daily_stats_exclude_message_groups", emptySet<String>())
-    var onlySent by prefOption("daily_stats_only_sent", false)
-    var onlyReceived by prefOption("daily_stats_only_received", false)
-    var blacklist by prefOption("daily_stats_blacklist", "")
+    /** Unified contact filter: empty list means no module-side filtering (raw data is exported). */
+    var useWhitelist by prefOption("daily_stats_use_whitelist", false)
+    var filterList by prefOption("daily_stats_filter_list", emptySet<String>())
     var lastStatus by prefOption("daily_stats_last_status", "")
     private var lastReportDate by prefOption("daily_stats_last_date", "")
     private var lastCompletedDate by prefOption("daily_stats_last_completed_date", "")
     private var pendingDelivery by prefOption("daily_stats_pending_delivery", "")
-    private var legacyFoldedMigrated by prefOption("daily_stats_folded_migrated", false)
-    private var legacyExcludeFolded by prefOption("daily_stats_exclude_folded", false)
-
-    /** Backward-compatible accessor for the original single folded-chat filter. */
-    var excludeFolded: Boolean
-        get() = CATEGORY_FOLDED in excludeCategories
-        set(value) {
-            excludeCategories = if (value) excludeCategories + CATEGORY_FOLDED else excludeCategories - CATEGORY_FOLDED
-        }
+    private var retryAttempts by prefOption("daily_stats_retry_attempts", 0)
+    private var legacyMigrationChecked = false
 
     @Volatile
     private var cachedLastCompletedDate: String = ""
@@ -161,6 +117,10 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         WeDatabaseListenerApi.addListener(this)
         debugLog { "onEnable lastCompleted=$lastCompletedDate lastReport=$lastReportDate pending=$pendingDelivery enabled=$reportEnabled" }
         ioExecutor.schedule({ maybeGenerate() }, STARTUP_CHECK_DELAY_SECONDS, TimeUnit.SECONDS)
+        ioExecutor.scheduleWithFixedDelay(
+            { runQuietly { retryIfPending() } },
+            RETRY_INTERVAL_MS, RETRY_INTERVAL_MS, TimeUnit.MILLISECONDS,
+        )
     }
 
     override fun onDisable() {
@@ -269,57 +229,71 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         val payload = JSONObject()
         payload.put("schema_version", SCHEMA_VERSION)
         payload.put("report_date", dateText)
+        payload.put("weekday", WEEKDAY_LABELS[date.dayOfWeek.value - 1])
         payload.put("timezone", REPORT_ZONE.id)
         payload.put("period_start", startEpoch)
         payload.put("period_end", endEpoch)
         payload.put("generated_at", OffsetDateTime.now(REPORT_ZONE).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME))
         payload.put("account_wxid", runCatching { WeApi.selfWxId }.getOrNull().orEmpty())
+        payload.put(
+            "account_nickname",
+            runCatching { WeDatabaseApi.getSelfProfileField(SelfProfileField.NAME, "")?.toString().orEmpty() }
+                .getOrNull().orEmpty(),
+        )
 
         val excluded = excludedWxIds()
         debugLog {
-            "filter blacklist=${parseBlacklist()} categories=${activeCategories()} " +
-                "msgGroups=${activeMessageGroups()} onlySent=$onlySent onlyReceived=$onlyReceived " +
-                "excludedTotal=${excluded.size}"
+            "filter useWhitelist=$useWhitelist listSize=${filterList.size} excludedTotal=${excluded.size}"
         }
 
-        payload.put("message_records", queryMessageRecords(startEpoch, endEpoch, excluded))
-        payload.put("contact_changes", queryContactChanges(startEpoch, endEpoch, excluded))
-        payload.put("moments", queryMoments(startEpoch, endEpoch, excluded))
+        val messageRecords = queryMessageRecords(startEpoch, endEpoch, excluded)
+        val contactChanges = queryContactChanges(startEpoch, endEpoch, excluded)
+        val moments = queryMoments(startEpoch, endEpoch, excluded)
+        payload.put("summary", buildSummary(messageRecords, contactChanges, moments))
+        payload.put("message_records", messageRecords)
+        payload.put("contact_changes", contactChanges)
+        payload.put("moments", moments)
 
         val delivery = JSONObject()
         val fileName = "wechat_stats_$dateText.json"
         delivery.put("local_filename", fileName)
         val webhook = JSONObject()
-        webhook.put("enabled", webhookEnabled)
         val url = webhookUrl.trim()
-        val configured = webhookEnabled && isValidWebhookUrl(url)
+        val hasUrl = isValidWebhookUrl(url)
+        // Manual generation also submits when a valid URL is configured, even if auto-webhook is off.
+        val submit = hasUrl && (webhookEnabled || force)
+        webhook.put("enabled", submit)
         webhook.put("status", when {
-            !webhookEnabled -> "disabled"
-            !configured -> "invalid_url"
+            !submit && !hasUrl -> "invalid_url"
+            !submit -> "disabled"
             else -> "pending"
         })
         delivery.put("webhook", webhook)
         payload.put("delivery", delivery)
 
-        val submit = configured
         val postResult = if (submit) postWebhook(url, payload.toString(2)) else null
-
-        val finalStatus = when {
-            !webhookEnabled -> "disabled"
-            !configured -> "invalid_url"
-            postResult?.success == true -> "success"
+        val delivered = postResult?.success == true
+        webhook.put("status", when {
+            !submit && !hasUrl -> "invalid_url"
+            !submit -> "disabled"
+            delivered -> "success"
             else -> "failed"
-        }
-        webhook.put("status", finalStatus)
+        })
 
         val jsonText = payload.toString(2)
-        val written = runCatching {
-            val dir = reportsDir()
-            val tmp = dir / ".$fileName.tmp"
-            tmp.writeText(jsonText, Charsets.UTF_8)
-            tmp.moveReplacing(dir / fileName)
-        }.isFailure.not()
-        debugLog { "wrote report=$fileName bytes=${jsonText.length} written=$written" }
+        // Delete any local copy once webhook delivery succeeded; keep it only for pending retry.
+        val written = if (delivered) {
+            runCatching { java.io.File(reportsDir().toString(), fileName).delete() }
+            true
+        } else {
+            runCatching {
+                val dir = reportsDir()
+                val tmp = dir / ".$fileName.tmp"
+                tmp.writeText(jsonText, Charsets.UTF_8)
+                tmp.moveReplacing(dir / fileName)
+            }.isFailure.not()
+        }
+        debugLog { "report=$fileName bytes=${jsonText.length} written=$written delivered=$delivered" }
 
         if (!written) {
             appendStatus(dateText, "generate", "write_failed")
@@ -332,16 +306,28 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         }
         val previous = runCatching { LocalDate.parse(lastReportDate) }.getOrNull()
         if (previous == null || date.isAfter(previous)) lastReportDate = dateText
-        cachedPendingDelivery = if (submit && postResult?.success != true) fileName else ""
+        cachedPendingDelivery = if (submit && !delivered) fileName else ""
         pendingDelivery = cachedPendingDelivery
+        if (delivered) retryAttempts = 0
 
         val detail = when {
             !submit -> "local_only"
-            postResult?.success == true -> "webhook_success"
+            delivered -> "webhook_success_local_removed"
             else -> "webhook_failed_http=${postResult?.httpCode ?: -1} ${postResult?.message.orEmpty()}".trim()
         }
         appendStatus(dateText, if (force) "snapshot" else "generate", detail)
         return true
+    }
+
+    private fun retryIfPending() {
+        val pending = cachedPendingDelivery.ifEmpty { pendingDelivery }
+        if (pending.isEmpty()) return
+        val url = webhookUrl.trim()
+        if (!webhookEnabled || !isValidWebhookUrl(url)) {
+            appendStatus(pending, "retry", "webhook_disabled")
+            return
+        }
+        retryDelivery(pending)
     }
 
     private fun retryDelivery(fileName: String) {
@@ -349,6 +335,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         if (!file.isRegularFile()) {
             cachedPendingDelivery = ""
             pendingDelivery = ""
+            retryAttempts = 0
             appendStatus(fileName, "retry", "file_missing")
             return
         }
@@ -358,11 +345,21 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
             return
         }
         val result = postWebhook(url, file.readText(Charsets.UTF_8))
-        val detail = if (result.success) "success" else "failed_http=${result.httpCode} ${result.message}".trim()
+        val detail = if (result.success) "success_local_removed" else "failed_http=${result.httpCode} ${result.message}".trim()
         appendStatus(fileName, "retry", detail)
         if (result.success) {
             cachedPendingDelivery = ""
             pendingDelivery = ""
+            retryAttempts = 0
+            runCatching { java.io.File(reportsDir().toString(), fileName).delete() }
+        } else {
+            retryAttempts += 1
+            if (retryAttempts >= MAX_RETRY_ATTEMPTS) {
+                cachedPendingDelivery = ""
+                pendingDelivery = ""
+                retryAttempts = 0
+                appendStatus(fileName, "retry", "retry_exhausted_local_kept")
+            }
         }
     }
 
@@ -372,10 +369,12 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
      */
     private fun queryMessageRecords(startEpoch: Long, endEpoch: Long, excluded: Set<String>): JSONArray {
         // WeChat builds may store message.createTime in seconds or milliseconds; match both.
+        // Character count is measured in memory from plain text messages only (no content is exported).
         val rows = WeDatabaseApi.executeQuery(
-            "SELECT talker, isSend, type, createTime FROM message " +
-                "WHERE (createTime BETWEEN ? AND ?) OR (createTime BETWEEN ? AND ?)",
-            arrayOf<Any>(startEpoch, endEpoch, startEpoch * 1000L, endEpoch * 1000L),
+            "SELECT talker, isSend, type, createTime, " +
+                "CASE WHEN type = ? AND typeof(content) = 'text' THEN min(length(content), 10000) ELSE 0 END AS char_len " +
+                "FROM message WHERE (createTime BETWEEN ? AND ?) OR (createTime BETWEEN ? AND ?)",
+            arrayOf<Any>(MessageType.TEXT.code, startEpoch, endEpoch, startEpoch * 1000L, endEpoch * 1000L),
         )
         WeLogger.i(TAG, "message rows=${rows.size} window=[$startEpoch,$endEpoch]")
         debugLog {
@@ -386,8 +385,8 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
                 "ms_window=[${startEpoch * 1000L},${endEpoch * 1000L}]"
         }
         val keyToCount = LinkedHashMap<MessageKey, Long>()
+        val keyToChars = LinkedHashMap<MessageKey, Long>()
         val talkers = HashSet<String>()
-        val excludedTypes = excludedMessageTypes()
         var filteredRows = 0
 
         for (row in rows) {
@@ -398,15 +397,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
                 continue
             }
             val direction = if (rowInt(row, "isSend") == 1) "sent" else "received"
-            if ((onlySent && direction != "sent") || (onlyReceived && direction != "received")) {
-                filteredRows++
-                continue
-            }
             val messageType = classifyMessageType(rowInt(row, "type"))
-            if (messageType in excludedTypes) {
-                filteredRows++
-                continue
-            }
             talkers.add(talker)
             val rawCreated = rowLong(row, "createTime")
             val created = if (rawCreated > 100_000_000_000L) rawCreated / 1000L else rawCreated
@@ -416,6 +407,8 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
             }
             val key = MessageKey(talker, hour, direction, messageType)
             keyToCount[key] = (keyToCount[key] ?: 0L) + 1L
+            val charLen = rowLong(row, "char_len")
+            if (charLen > 0L) keyToChars[key] = (keyToChars[key] ?: 0L) + charLen
         }
 
         val displayNames = loadDisplayNames(talkers)
@@ -434,7 +427,9 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
             obj.put("hour", key.hour)
             obj.put("direction", key.direction)
             obj.put("message_type", key.messageType)
+            obj.put("type_group", typeGroupOf(key.messageType))
             obj.put("message_count", count)
+            obj.put("char_count", keyToChars[key] ?: 0L)
             array.put(obj)
         }
         debugLog { "message groups=${keyToCount.size} talkers=${talkers.size} filteredRows=$filteredRows types=${keyToCount.map { it.key.messageType }.distinct()}" }
@@ -478,7 +473,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
     /** B) Newly added real friends whose rcontact.createTime falls in the report day. */
     private fun queryContactChanges(startEpoch: Long, endEpoch: Long, excluded: Set<String>): JSONArray {
         val rows = WeDatabaseApi.executeQuery(
-            """SELECT username, conRemark, nickname FROM rcontact
+            """SELECT username, conRemark, nickname, createTime FROM rcontact
                WHERE createTime BETWEEN ? AND ?
                  AND encryptUsername != ''
                  AND (type & 1) != 0 AND (type & 8) = 0 AND (type & 32) = 0
@@ -496,6 +491,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
             obj.put("wxid", wxid)
             obj.put("display_name", remark.ifEmpty { nickname }.ifEmpty { wxid })
             obj.put("change_type", "added")
+            obj.put("hour", hourOfEpoch(rowLong(row, "createTime"), startEpoch))
             array.put(obj)
         }
         debugLog { "contact_changes rows=${rows.size} window=[$startEpoch,$endEpoch]" }
@@ -512,7 +508,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         debugLog { "SnsInfo columns=${columns.sorted()}" }
         if (!columns.contains("createTime") || !columns.contains("userName") || !columns.contains("content")) return array
 
-        val sql = "SELECT userName AS owner_wxid, content FROM SnsInfo " +
+        val sql = "SELECT userName AS owner_wxid, content, createTime FROM SnsInfo " +
             "WHERE createTime BETWEEN ? AND ? ORDER BY createTime ASC"
         val keyToCount = LinkedHashMap<MomentKey, Long>()
         val owners = HashSet<String>()
@@ -539,7 +535,8 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
                     if (isBlob) blobRows++ else textRows++
                     val momentType = momentTypeOf(bytes)
                     if (momentType == "unknown") fallbackRows++
-                    val key = MomentKey(wxid, momentType)
+                    val hour = hourOfEpoch(cursor.getLong(2), startEpoch)
+                    val key = MomentKey(wxid, momentType, hour)
                     keyToCount[key] = (keyToCount[key] ?: 0L) + 1L
                 }
             }
@@ -553,12 +550,14 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         val sorted = keyToCount.entries.sortedWith(
             compareBy<MutableMap.MutableEntry<MomentKey, Long>> { it.key.wxid }
                 .thenBy { it.key.momentType }
+                .thenBy { it.key.hour }
         )
         for ((key, count) in sorted) {
             val obj = JSONObject()
             obj.put("wxid", key.wxid)
             obj.put("display_name", displayNames[key.wxid] ?: key.wxid)
             obj.put("moment_type", key.momentType)
+            obj.put("hour", key.hour)
             obj.put("post_count", count)
             array.put(obj)
         }
@@ -687,105 +686,139 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
     @Volatile
     private var legacyMigrationChecked = false
 
-    /** Migrates the legacy single `exclude_folded` preference into the category set once. */
+    /** Legacy module-side filters are intentionally not reactivated; raw data is exported by default. */
     fun ensureLegacyMigration() {
         if (legacyMigrationChecked) return
         synchronized(this) {
             if (legacyMigrationChecked) return
-            if (!legacyFoldedMigrated) {
-                if (legacyExcludeFolded) excludeCategories = excludeCategories + CATEGORY_FOLDED
-                legacyFoldedMigrated = true
-            }
             legacyMigrationChecked = true
         }
     }
 
-    fun activeCategories(): Set<String> = excludeCategories.filter { it in ALL_CATEGORIES }.toSet()
-
-    /** Parses the user-configured blacklist into a set of plain wxids. */
-    fun parseBlacklist(raw: String = blacklist): Set<String> =
-        raw.split(Regex("[,\\n\\r;；\\s]+"))
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .toSet()
-
-    /** wxids whose `rconversation.parentRef` puts them in WeChat's folded / hidden chats. */
-    fun foldedConversationWxIds(): Set<String> {
-        if (CATEGORY_FOLDED !in activeCategories() || !WeDatabaseApi.isReady) return emptySet()
-        val marks = FOLDED_PARENT_REFS.joinToString(",") { "?" }
+    /** Empty [filterList] means no module-side filtering; raw data is preserved for WPS. */
+    private fun excludedWxIds(): Set<String> {
+        ensureLegacyMigration()
+        if (filterList.isEmpty()) return emptySet()
+        if (!useWhitelist) return filterList
+        if (!WeDatabaseApi.isReady) return emptySet()
         return runCatching {
-            WeDatabaseApi.executeQuery(
-                "SELECT username FROM rconversation WHERE parentRef IN ($marks)",
-                arrayOf<Any>(*FOLDED_PARENT_REFS),
-            ).mapNotNull { rowStr(it, "username").ifEmpty { null } }.toSet()
+            WeDatabaseApi.executeQuery("SELECT username FROM rconversation", emptyArray())
+                .mapNotNull { rowStr(it, "username").ifEmpty { null } }
+                .toSet() - filterList
         }.getOrElse {
-            WeLogger.w(TAG, "failed to query folded conversations", it)
+            WeLogger.w(TAG, "failed to resolve whitelist conversations", it)
             emptySet()
         }
     }
 
-    fun activeMessageGroups(): Set<String> = excludeMessageGroups.filter { it in ALL_MSG_FILTERS }.toSet()
-
-    fun excludedMessageTypes(): Set<String> =
-        activeMessageGroups().flatMapTo(HashSet()) { MSG_FILTER_TYPES[it].orEmpty() }
-
-    private fun queryWxIds(sql: String, args: Array<Any> = emptyArray<Any>(), label: String): Set<String> =
-        runCatching { WeDatabaseApi.executeQuery(sql, args) }
-            .onFailure { WeLogger.w(TAG, "failed to query $label", it) }
-            .getOrNull()
-            ?.mapNotNull { rowStr(it, "username").ifEmpty { null } }
-            ?.toSet() ?: emptySet()
-
-    private fun allConversationWxIds(): Set<String> =
-        queryWxIds("SELECT username FROM rconversation", emptyArray(), "conversations")
-
-    private fun groupWxIds(): Set<String> =
-        queryWxIds(
-            "SELECT username FROM rconversation WHERE username LIKE '%@chatroom'",
-            emptyArray(), "group conversations",
-        )
-
-    private fun contactCategoryWxIds(categories: Set<String>): Set<String> {
-        val clauses = ArrayList<String>()
-        val args = ArrayList<Any>()
-        if (CATEGORY_OFFICIAL in categories) {
-            clauses += "(username LIKE 'gh_%' OR (verifyFlag & 24) != 0)"
-        }
-        if (CATEGORY_SERVICE in categories) {
-            clauses += "(username IN (${SERVICE_WXIDS.joinToString(",") { "?" }}) OR username LIKE '%@app')"
-            args.addAll(SERVICE_WXIDS.asList())
-        }
-        if (clauses.isEmpty()) return emptySet()
-        return queryWxIds(
-            "SELECT username FROM rcontact WHERE ${clauses.joinToString(" OR ")}",
-            args.toTypedArray(), "contact categories",
-        )
+    private fun typeGroupOf(messageType: String): String = when (messageType) {
+        "text" -> "text"
+        "image", "voice", "video", "sticker", "location" -> "media"
+        "voip" -> "call"
+        "system", "service", "friend_verify", "contact_recommend", "status" -> "system"
+        "app", "channels", "channels_video", "channels_feed", "channels_live",
+        "link", "product", "music", "group_note", "card" -> "card"
+        "red_packet", "red_packet_cover", "transfer" -> "payment"
+        else -> "other"
     }
 
-    private fun friendWxIds(): Set<String> =
-        queryWxIds(
-            "SELECT username FROM rcontact WHERE encryptUsername != '' AND verifyFlag = 0",
-            emptyArray(), "friends",
-        )
-
-    /** Resolves enabled automatic exclusion categories against WeChat's conversation/contact tables. */
-    private fun autoExcludedWxIds(): Set<String> {
-        val categories = activeCategories()
-        if (categories.isEmpty() || !WeDatabaseApi.isReady) return emptySet()
-        val result = HashSet<String>()
-        if (CATEGORY_FOLDED in categories) result += foldedConversationWxIds()
-        if (CATEGORY_GROUP in categories) result += groupWxIds()
-        result += contactCategoryWxIds(categories)
-        if (CATEGORY_SINGLE in categories || CATEGORY_NON_FRIEND in categories) {
-            val allConversations = allConversationWxIds()
-            val nonSingle = groupWxIds() + contactCategoryWxIds(setOf(CATEGORY_OFFICIAL, CATEGORY_SERVICE))
-            if (CATEGORY_SINGLE in categories) result += allConversations - nonSingle
-            if (CATEGORY_NON_FRIEND in categories) result += allConversations - friendWxIds() - nonSingle
-        }
-        return result
+    private fun hourOfEpoch(rawEpoch: Long, startEpoch: Long): Int {
+        val seconds = if (rawEpoch > 100_000_000_000L) rawEpoch / 1000L else rawEpoch
+        return (((seconds - startEpoch) / 3600L) % 24L).let { ((it + 24L) % 24L).toInt() }
     }
 
-    private fun excludedWxIds(): Set<String> = parseBlacklist() + autoExcludedWxIds()
+    /** Compact derived metrics so future WPS analyses need only report-side config changes. */
+    private fun buildSummary(
+        messageRecords: JSONArray,
+        contactChanges: JSONArray,
+        moments: JSONArray,
+    ): JSONObject {
+        var total = 0L
+        var sent = 0L
+        var received = 0L
+        var group = 0L
+        var direct = 0L
+        var groupSent = 0L
+        var groupReceived = 0L
+        var directSent = 0L
+        var directReceived = 0L
+        var sentChars = 0L
+        var receivedChars = 0L
+        var voip = 0L
+        var momentsPosts = 0L
+        var peakHour = 0
+        var peakHourCount = 0L
+        val hourCounts = HashMap<Int, Long>()
+        val typeCounts = LinkedHashMap<String, Long>()
+        val conversationIds = HashSet<String>()
+        val sentConversationIds = HashSet<String>()
+        val receivedConversationIds = HashSet<String>()
+        val momentAuthors = HashSet<String>()
+        for (i in 0 until messageRecords.length()) {
+            val obj = messageRecords.getJSONObject(i)
+            val count = obj.optLong("message_count", 0L)
+            val chars = obj.optLong("char_count", 0L)
+            val direction = obj.optString("direction")
+            val isGroup = obj.optBoolean("is_group")
+            val wxid = obj.optString("wxid")
+            total += count
+            if (direction == "sent") {
+                sent += count
+                sentChars += chars
+                sentConversationIds += wxid
+                if (isGroup) groupSent += count else directSent += count
+            } else {
+                received += count
+                receivedChars += chars
+                receivedConversationIds += wxid
+                if (isGroup) groupReceived += count else directReceived += count
+            }
+            if (isGroup) group += count else direct += count
+            val type = obj.optString("message_type")
+            typeCounts[type] = (typeCounts[type] ?: 0L) + count
+            if (type == "voip") voip += count
+            conversationIds += wxid
+            val hourValue = obj.optInt("hour")
+            val hourCount = (hourCounts[hourValue] ?: 0L) + count
+            hourCounts[hourValue] = hourCount
+            if (hourCount > peakHourCount) {
+                peakHourCount = hourCount
+                peakHour = hourValue
+            }
+        }
+        for (i in 0 until moments.length()) {
+            val obj = moments.getJSONObject(i)
+            val count = obj.optLong("post_count", 0L)
+            momentsPosts += count
+            momentAuthors += obj.optString("wxid")
+        }
+        val summary = JSONObject()
+        summary.put("total_messages", total)
+        summary.put("sent_messages", sent)
+        summary.put("received_messages", received)
+        summary.put("group_messages", group)
+        summary.put("direct_messages", direct)
+        summary.put("group_sent", groupSent)
+        summary.put("group_received", groupReceived)
+        summary.put("direct_sent", directSent)
+        summary.put("direct_received", directReceived)
+        summary.put("total_chars", sentChars + receivedChars)
+        summary.put("sent_chars", sentChars)
+        summary.put("received_chars", receivedChars)
+        summary.put("active_conversations", conversationIds.size)
+        summary.put("sent_conversations", sentConversationIds.size)
+        summary.put("received_conversations", receivedConversationIds.size)
+        summary.put("active_hours", hourCounts.size)
+        summary.put("voip_messages", voip)
+        summary.put("contact_adds", contactChanges.length())
+        summary.put("moments_posts", momentsPosts)
+        summary.put("moments_authors", momentAuthors.size)
+        summary.put("peak_hour", peakHour)
+        val typeObj = JSONObject()
+        for ((type, count) in typeCounts.toSortedMap()) typeObj.put(type, count)
+        summary.put("message_type_counts", typeObj)
+        return summary
+    }
 
     private data class WebhookResult(val success: Boolean, val httpCode: Int, val message: String)
 
@@ -841,6 +874,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
     private data class MomentKey(
         val wxid: String,
         val momentType: String,
+        val hour: Int,
     )
 
     // -----------------------------------------------------------------------------------------

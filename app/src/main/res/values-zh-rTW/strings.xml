@@ -4074,4 +4074,9 @@
     <string name="daily_stats_only_sent_summary">只統計自己傳送的訊息</string>
     <string name="daily_stats_only_received">僅統計「收到的訊息」</string>
     <string name="daily_stats_only_received_summary">只統計接收到的訊息</string>
+    <string name="daily_stats_whitelist_description">僅上報所選會話；未選擇時上報全部原始資料</string>
+    <string name="daily_stats_blacklist_description">略過所選會話；未選擇時上報全部原始資料</string>
+    <string name="daily_stats_filter_saved">已儲存 %1$d 個會話</string>
+    <string name="daily_stats_filter_hint_title">篩選口徑說明</string>
+    <string name="daily_stats_filter_hint">預設上報完整原始資料，建議在 WPS 報表中持久化篩選口徑</string>
 </resources>

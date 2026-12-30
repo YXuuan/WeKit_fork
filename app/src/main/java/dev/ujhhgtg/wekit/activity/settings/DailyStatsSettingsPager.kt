@@ -1,5 +1,6 @@
 package dev.ujhhgtg.wekit.activity.settings
 
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.Icon
@@ -16,23 +17,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.composables.icons.materialsymbols.MaterialSymbols
 import com.composables.icons.materialsymbols.outlined.Article
-import com.composables.icons.materialsymbols.outlined.Block
-import com.composables.icons.materialsymbols.outlined.Call
 import com.composables.icons.materialsymbols.outlined.Check_circle
 import com.composables.icons.materialsymbols.outlined.Chevron_right
-import com.composables.icons.materialsymbols.outlined.Edit
-import com.composables.icons.materialsymbols.outlined.Group
-import com.composables.icons.materialsymbols.outlined.Mail
-import com.composables.icons.materialsymbols.outlined.Newspaper
-import com.composables.icons.materialsymbols.outlined.Notifications
-import com.composables.icons.materialsymbols.outlined.Payments
-import com.composables.icons.materialsymbols.outlined.Person
 import com.composables.icons.materialsymbols.outlined.Person_search
-import com.composables.icons.materialsymbols.outlined.Rule_settings
 import com.composables.icons.materialsymbols.outlined.Send
-import com.composables.icons.materialsymbols.outlined.Share
 import com.composables.icons.materialsymbols.outlined.Shield
-import com.composables.icons.materialsymbols.outlined.Smartphone
 import dev.ujhhgtg.wekit.R
 import dev.ujhhgtg.wekit.features.api.core.WeDatabaseApi
 import dev.ujhhgtg.wekit.features.api.core.models.IWeContact
@@ -47,43 +36,24 @@ import dev.ujhhgtg.wekit.ui.utils.showComposeDialog
 import dev.ujhhgtg.wekit.utils.android.showToast
 
 /**
- * Full-page settings for the daily WeChat stats report. Uses the same M3 Expressive
- * scaffold, segmented cards, switches and row-driven input widgets as SettingsPager.
+ * Full-page settings for the daily WeChat stats report.
+ * Exports raw unfiltered data by default; persistent filtering is configured in WPS.
  */
 @Composable
-fun DailyStatsSettingsScreen(
-    onBack: () -> Unit,
-    onOpenLogs: () -> Unit,
-) {
+fun DailyStatsSettingsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     var reportOn by remember { mutableStateOf(DailyStatsReport.reportEnabled) }
     var webhookOn by remember { mutableStateOf(DailyStatsReport.webhookEnabled) }
     var urlInput by remember { mutableStateOf(DailyStatsReport.webhookUrl) }
-    var categories by remember {
-        mutableStateOf(DailyStatsReport.ensureLegacyMigration().let { DailyStatsReport.activeCategories() })
+    var useWhitelist by remember {
+        mutableStateOf(DailyStatsReport.ensureLegacyMigration().let { DailyStatsReport.useWhitelist })
     }
-    var messageGroups by remember { mutableStateOf(DailyStatsReport.activeMessageGroups()) }
-    var onlySent by remember { mutableStateOf(DailyStatsReport.onlySent) }
-    var onlyReceived by remember { mutableStateOf(DailyStatsReport.onlyReceived) }
-    var blacklistInput by remember { mutableStateOf(DailyStatsReport.blacklist) }
+    var filterCount by remember { mutableStateOf(DailyStatsReport.filterList.size) }
 
     val hintInvalidUrl = stringResource(R.string.daily_stats_webhook_hint)
     val msgSaved = stringResource(R.string.action_save)
     val msgCancel = stringResource(R.string.dialog_cancel)
-    val msgBlacklistSaved = stringResource(R.string.daily_stats_toast_blacklist_saved)
-    val blacklistCount = stringResource(R.string.daily_stats_blacklist_count, DailyStatsReport.parseBlacklist().size)
-
-    fun toggleCategory(category: String, enabled: Boolean) {
-        val updated = if (enabled) categories + category else categories - category
-        categories = updated
-        DailyStatsReport.excludeCategories = updated
-    }
-
-    fun toggleMessageGroup(group: String, enabled: Boolean) {
-        val updated = if (enabled) messageGroups + group else messageGroups - group
-        messageGroups = updated
-        DailyStatsReport.excludeMessageGroups = updated
-    }
+    val msgSavedCount = stringResource(R.string.daily_stats_filter_saved, filterCount)
 
     M3ListScaffold(
         title = stringResource(R.string.daily_stats_dialog_title),
@@ -156,13 +126,6 @@ fun DailyStatsSettingsScreen(
                         onClick = { DailyStatsReport.shareLatestReport(context) },
                     )
                 }
-                item {
-                    BaseWidget(
-                        title = stringResource(R.string.daily_stats_view_log),
-                        icon = MaterialSymbols.Outlined.Rule_settings,
-                        onClick = onOpenLogs,
-                    )
-                }
             }
         }
 
@@ -170,62 +133,29 @@ fun DailyStatsSettingsScreen(
             SegmentedColumn(title = stringResource(R.string.daily_stats_section_filter)) {
                 item {
                     SwitchWidget(
-                        title = stringResource(R.string.daily_stats_exclude_folded),
-                        description = stringResource(R.string.daily_stats_exclude_folded_summary),
-                        icon = MaterialSymbols.Outlined.Shield,
-                        checked = DailyStatsReport.CATEGORY_FOLDED in categories,
-                        onCheckedChange = { toggleCategory(DailyStatsReport.CATEGORY_FOLDED, it) },
-                    )
-                }
-                item {
-                    SwitchWidget(
-                        title = stringResource(R.string.daily_stats_exclude_group),
-                        description = stringResource(R.string.daily_stats_exclude_group_summary),
-                        icon = MaterialSymbols.Outlined.Group,
-                        checked = DailyStatsReport.CATEGORY_GROUP in categories,
-                        onCheckedChange = { toggleCategory(DailyStatsReport.CATEGORY_GROUP, it) },
-                    )
-                }
-                item {
-                    SwitchWidget(
-                        title = stringResource(R.string.daily_stats_exclude_official),
-                        description = stringResource(R.string.daily_stats_exclude_official_summary),
-                        icon = MaterialSymbols.Outlined.Newspaper,
-                        checked = DailyStatsReport.CATEGORY_OFFICIAL in categories,
-                        onCheckedChange = { toggleCategory(DailyStatsReport.CATEGORY_OFFICIAL, it) },
-                    )
-                }
-                item {
-                    SwitchWidget(
-                        title = stringResource(R.string.daily_stats_exclude_service),
-                        description = stringResource(R.string.daily_stats_exclude_service_summary),
-                        icon = MaterialSymbols.Outlined.Smartphone,
-                        checked = DailyStatsReport.CATEGORY_SERVICE in categories,
-                        onCheckedChange = { toggleCategory(DailyStatsReport.CATEGORY_SERVICE, it) },
-                    )
-                }
-                item {
-                    SwitchWidget(
-                        title = stringResource(R.string.daily_stats_exclude_single),
-                        description = stringResource(R.string.daily_stats_exclude_single_summary),
-                        icon = MaterialSymbols.Outlined.Person,
-                        checked = DailyStatsReport.CATEGORY_SINGLE in categories,
-                        onCheckedChange = { toggleCategory(DailyStatsReport.CATEGORY_SINGLE, it) },
-                    )
-                }
-                item {
-                    SwitchWidget(
-                        title = stringResource(R.string.daily_stats_exclude_non_friend),
-                        description = stringResource(R.string.daily_stats_exclude_non_friend_summary),
-                        icon = MaterialSymbols.Outlined.Block,
-                        checked = DailyStatsReport.CATEGORY_NON_FRIEND in categories,
-                        onCheckedChange = { toggleCategory(DailyStatsReport.CATEGORY_NON_FRIEND, it) },
+                        iconPlaceholder = false,
+                        title = stringResource(
+                            if (useWhitelist) R.string.filter_list_whitelist_selected
+                            else R.string.filter_list_blacklist_selected
+                        ),
+                        description = stringResource(
+                            if (useWhitelist) R.string.daily_stats_whitelist_description
+                            else R.string.daily_stats_blacklist_description
+                        ),
+                        checked = useWhitelist,
+                        onCheckedChange = {
+                            useWhitelist = it
+                            DailyStatsReport.useWhitelist = it
+                        },
                     )
                 }
                 item {
                     BaseWidget(
-                        title = stringResource(R.string.daily_stats_blacklist_pick),
-                        description = blacklistCount,
+                        title = stringResource(
+                            if (useWhitelist) R.string.filter_list_configure_whitelist
+                            else R.string.filter_list_configure_blacklist
+                        ),
+                        description = stringResource(R.string.filter_list_select_contacts_hint),
                         icon = MaterialSymbols.Outlined.Person_search,
                         onClick = {
                             DailyStatsReport.ensureLegacyMigration()
@@ -234,7 +164,7 @@ fun DailyStatsSettingsScreen(
                                     WeDatabaseApi.getFriends() +
                                     WeDatabaseApi.getGroups() +
                                     WeDatabaseApi.getOfficialAccounts()
-                            val selectedIds = DailyStatsReport.parseBlacklist()
+                            val selectedIds = DailyStatsReport.filterList
                             val knownIds = known.map { it.wxId }.toSet()
                             val extras = (selectedIds - knownIds).sorted().map { id ->
                                 object : IWeContact {
@@ -247,15 +177,18 @@ fun DailyStatsSettingsScreen(
                             val contacts = known + extras
                             showComposeDialog(context) {
                                 ContactsSelector(
-                                    title = stringResource(R.string.daily_stats_blacklist_pick_title),
+                                    title = stringResource(
+                                        if (useWhitelist) R.string.filter_list_select_whitelist
+                                        else R.string.filter_list_select_blacklist
+                                    ),
                                     contacts = contacts,
                                     initialSelectedWxIds = selectedIds,
                                     onDismiss = onDismiss,
                                 ) { selected ->
-                                    val normalized = selected.sorted().joinToString("\n")
-                                    DailyStatsReport.blacklist = normalized
-                                    blacklistInput = normalized
-                                    showToast(context, msgBlacklistSaved.format(selected.size))
+                                    val normalized = selected.toSet()
+                                    DailyStatsReport.filterList = normalized
+                                    filterCount = normalized.size
+                                    showToast(context, msgSavedCount.format(normalized.size))
                                     onDismiss()
                                 }
                             }
@@ -269,103 +202,6 @@ fun DailyStatsSettingsScreen(
                         },
                     )
                 }
-                item {
-                    TextFieldDialogWidget(
-                        title = stringResource(R.string.daily_stats_blacklist_manual),
-                        value = blacklistInput,
-                        onValueChange = { draft ->
-                            val normalized = DailyStatsReport.parseBlacklist(draft)
-                                .sorted()
-                                .joinToString("\n")
-                            DailyStatsReport.blacklist = normalized
-                            blacklistInput = normalized
-                            showToast(
-                                context,
-                                msgBlacklistSaved.format(normalized.lineSequence().count { it.isNotBlank() }),
-                            )
-                        },
-                        dialogTitle = stringResource(R.string.daily_stats_blacklist_manual_title),
-                        confirmLabel = msgSaved,
-                        dismissLabel = msgCancel,
-                        icon = MaterialSymbols.Outlined.Edit,
-                        iconPlaceholder = true,
-                        valueHint = stringResource(R.string.daily_stats_blacklist_hint),
-                        singleLine = false,
-                    )
-                }
-            }
-        }
-
-        item {
-            SegmentedColumn(title = stringResource(R.string.daily_stats_section_message_filter)) {
-                item {
-                    SwitchWidget(
-                        title = stringResource(R.string.daily_stats_filter_voip),
-                        description = stringResource(R.string.daily_stats_filter_voip_summary),
-                        icon = MaterialSymbols.Outlined.Call,
-                        checked = DailyStatsReport.MSG_FILTER_VOIP in messageGroups,
-                        onCheckedChange = { toggleMessageGroup(DailyStatsReport.MSG_FILTER_VOIP, it) },
-                    )
-                }
-                item {
-                    SwitchWidget(
-                        title = stringResource(R.string.daily_stats_filter_system),
-                        description = stringResource(R.string.daily_stats_filter_system_summary),
-                        icon = MaterialSymbols.Outlined.Notifications,
-                        checked = DailyStatsReport.MSG_FILTER_SYSTEM in messageGroups,
-                        onCheckedChange = { toggleMessageGroup(DailyStatsReport.MSG_FILTER_SYSTEM, it) },
-                    )
-                }
-                item {
-                    SwitchWidget(
-                        title = stringResource(R.string.daily_stats_filter_cards),
-                        description = stringResource(R.string.daily_stats_filter_cards_summary),
-                        icon = MaterialSymbols.Outlined.Share,
-                        checked = DailyStatsReport.MSG_FILTER_CARDS in messageGroups,
-                        onCheckedChange = { toggleMessageGroup(DailyStatsReport.MSG_FILTER_CARDS, it) },
-                    )
-                }
-                item {
-                    SwitchWidget(
-                        title = stringResource(R.string.daily_stats_filter_payments),
-                        description = stringResource(R.string.daily_stats_filter_payments_summary),
-                        icon = MaterialSymbols.Outlined.Payments,
-                        checked = DailyStatsReport.MSG_FILTER_PAYMENTS in messageGroups,
-                        onCheckedChange = { toggleMessageGroup(DailyStatsReport.MSG_FILTER_PAYMENTS, it) },
-                    )
-                }
-                item {
-                    SwitchWidget(
-                        title = stringResource(R.string.daily_stats_only_sent),
-                        description = stringResource(R.string.daily_stats_only_sent_summary),
-                        icon = MaterialSymbols.Outlined.Send,
-                        checked = onlySent,
-                        onCheckedChange = {
-                            onlySent = it
-                            DailyStatsReport.onlySent = it
-                            if (it) {
-                                onlyReceived = false
-                                DailyStatsReport.onlyReceived = false
-                            }
-                        },
-                    )
-                }
-                item {
-                    SwitchWidget(
-                        title = stringResource(R.string.daily_stats_only_received),
-                        description = stringResource(R.string.daily_stats_only_received_summary),
-                        icon = MaterialSymbols.Outlined.Mail,
-                        checked = onlyReceived,
-                        onCheckedChange = {
-                            onlyReceived = it
-                            DailyStatsReport.onlyReceived = it
-                            if (it) {
-                                onlySent = false
-                                DailyStatsReport.onlySent = false
-                            }
-                        },
-                    )
-                }
             }
         }
 
@@ -376,6 +212,14 @@ fun DailyStatsSettingsScreen(
                         title = stringResource(R.string.daily_stats_last_status),
                         description = DailyStatsReport.lastStatus
                             .ifEmpty { stringResource(R.string.daily_stats_none) },
+                        descriptionStyle = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                item {
+                    BaseWidget(
+                        title = stringResource(R.string.daily_stats_filter_hint_title),
+                        description = stringResource(R.string.daily_stats_filter_hint),
+                        icon = MaterialSymbols.Outlined.Shield,
                         descriptionStyle = MaterialTheme.typography.bodySmall,
                     )
                 }

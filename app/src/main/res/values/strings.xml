@@ -4084,4 +4084,9 @@
     <string name="daily_stats_only_sent_summary">Count outgoing messages only</string>
     <string name="daily_stats_only_received">Only received messages</string>
     <string name="daily_stats_only_received_summary">Count incoming messages only</string>
+    <string name="daily_stats_whitelist_description">Report only selected conversations; empty means full raw data</string>
+    <string name="daily_stats_blacklist_description">Skip selected conversations; empty means full raw data</string>
+    <string name="daily_stats_filter_saved">Saved %1$d conversations</string>
+    <string name="daily_stats_filter_hint_title">Filtering policy</string>
+    <string name="daily_stats_filter_hint">Exports full raw data by default; configure persistent filtering in the WPS report</string>
 </resources>

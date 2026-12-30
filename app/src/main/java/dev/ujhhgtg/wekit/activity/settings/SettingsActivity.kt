@@ -255,13 +255,7 @@ private fun SettingsRoot(onFinish: () -> Unit) {
                 LicenseScreen(onBack = { navigator.pop() })
             }
             entry<SettingsRoute.DailyStats>(swipeDismiss = NavSwipeDirection.LeftToRight) {
-                DailyStatsSettingsScreen(
-                    onBack = { navigator.pop() },
-                    onOpenLogs = {
-                        scope.launch { pagerState.springAnimateToPage(2) }
-                        navigator.pop()
-                    },
-                )
+                DailyStatsSettingsScreen(onBack = { navigator.pop() })
             }
         }
     }
