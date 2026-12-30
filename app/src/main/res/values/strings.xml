@@ -4067,4 +4067,21 @@
     <string name="daily_stats_blacklist_manual">Edit blacklist manually (wxid)</string>
     <string name="daily_stats_blacklist_manual_title">Edit blacklist manually</string>
     <string name="daily_stats_blacklist_count">%1$d wxid(s) excluded</string>
+    <string name="daily_stats_section_message_filter">Message filters</string>
+    <string name="daily_stats_exclude_single">Exclude direct chats</string>
+    <string name="daily_stats_exclude_single_summary">Skip one-to-one private conversations</string>
+    <string name="daily_stats_exclude_non_friend">Exclude non-friend conversations</string>
+    <string name="daily_stats_exclude_non_friend_summary">Skip temporary chats and senders who are not your friends</string>
+    <string name="daily_stats_filter_voip">Exclude calls</string>
+    <string name="daily_stats_filter_voip_summary">Skip VoIP call messages and bubbles</string>
+    <string name="daily_stats_filter_system">Exclude system and service notices</string>
+    <string name="daily_stats_filter_system_summary">Skip system, service, friend request and status messages</string>
+    <string name="daily_stats_filter_cards">Exclude cards and shared content</string>
+    <string name="daily_stats_filter_cards_summary">Skip app cards, links, Channels feeds, music and products</string>
+    <string name="daily_stats_filter_payments">Exclude red packets and transfers</string>
+    <string name="daily_stats_filter_payments_summary">Skip red packets, covers and transfers (counts only)</string>
+    <string name="daily_stats_only_sent">Only sent messages</string>
+    <string name="daily_stats_only_sent_summary">Count outgoing messages only</string>
+    <string name="daily_stats_only_received">Only received messages</string>
+    <string name="daily_stats_only_received_summary">Count incoming messages only</string>
 </resources>

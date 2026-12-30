@@ -82,7 +82,31 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
     const val CATEGORY_GROUP = "group"
     const val CATEGORY_OFFICIAL = "official"
     const val CATEGORY_SERVICE = "service"
-    val ALL_CATEGORIES = arrayOf(CATEGORY_FOLDED, CATEGORY_GROUP, CATEGORY_OFFICIAL, CATEGORY_SERVICE)
+    const val CATEGORY_SINGLE = "single"
+    const val CATEGORY_NON_FRIEND = "non_friend"
+    val ALL_CATEGORIES = arrayOf(
+        CATEGORY_FOLDED, CATEGORY_GROUP, CATEGORY_OFFICIAL, CATEGORY_SERVICE,
+        CATEGORY_SINGLE, CATEGORY_NON_FRIEND,
+    )
+
+    const val MSG_FILTER_VOIP = "voip"
+    const val MSG_FILTER_SYSTEM = "system"
+    const val MSG_FILTER_CARDS = "cards"
+    const val MSG_FILTER_PAYMENTS = "payments"
+    val ALL_MSG_FILTERS = arrayOf(
+        MSG_FILTER_VOIP, MSG_FILTER_SYSTEM, MSG_FILTER_CARDS, MSG_FILTER_PAYMENTS,
+    )
+    val MSG_FILTER_TYPES: Map<String, Set<String>> = mapOf(
+        MSG_FILTER_VOIP to setOf("voip"),
+        MSG_FILTER_SYSTEM to setOf(
+            "system", "service", "friend_verify", "contact_recommend", "status",
+        ),
+        MSG_FILTER_CARDS to setOf(
+            "app", "channels", "channels_video", "channels_feed", "channels_live",
+            "link", "product", "music", "group_note", "card",
+        ),
+        MSG_FILTER_PAYMENTS to setOf("red_packet", "red_packet_cover", "transfer"),
+    )
 
     /** WeChat's native folded-chat / hidden-chat containers in `rconversation.parentRef`. */
     private val FOLDED_PARENT_REFS = arrayOf("message_fold", "conversationboxservice")
@@ -98,6 +122,9 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
     var webhookEnabled by prefOption("daily_stats_webhook_enabled", false)
     var webhookUrl by prefOption("daily_stats_webhook_url", "")
     var excludeCategories by prefOption("daily_stats_exclude_categories", emptySet<String>())
+    var excludeMessageGroups by prefOption("daily_stats_exclude_message_groups", emptySet<String>())
+    var onlySent by prefOption("daily_stats_only_sent", false)
+    var onlyReceived by prefOption("daily_stats_only_received", false)
     var blacklist by prefOption("daily_stats_blacklist", "")
     var lastStatus by prefOption("daily_stats_last_status", "")
     private var lastReportDate by prefOption("daily_stats_last_date", "")
@@ -249,7 +276,11 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         payload.put("account_wxid", runCatching { WeApi.selfWxId }.getOrNull().orEmpty())
 
         val excluded = excludedWxIds()
-        debugLog { "filter blacklist=${parseBlacklist()} categories=${activeCategories()} excludedTotal=${excluded.size}" }
+        debugLog {
+            "filter blacklist=${parseBlacklist()} categories=${activeCategories()} " +
+                "msgGroups=${activeMessageGroups()} onlySent=$onlySent onlyReceived=$onlyReceived " +
+                "excludedTotal=${excluded.size}"
+        }
 
         payload.put("message_records", queryMessageRecords(startEpoch, endEpoch, excluded))
         payload.put("contact_changes", queryContactChanges(startEpoch, endEpoch, excluded))
@@ -356,12 +387,23 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         }
         val keyToCount = LinkedHashMap<MessageKey, Long>()
         val talkers = HashSet<String>()
+        val excludedTypes = excludedMessageTypes()
         var filteredRows = 0
 
         for (row in rows) {
             val talker = rowStr(row, "talker")
             if (talker.isEmpty()) continue
             if (talker in excluded) {
+                filteredRows++
+                continue
+            }
+            val direction = if (rowInt(row, "isSend") == 1) "sent" else "received"
+            if ((onlySent && direction != "sent") || (onlyReceived && direction != "received")) {
+                filteredRows++
+                continue
+            }
+            val messageType = classifyMessageType(rowInt(row, "type"))
+            if (messageType in excludedTypes) {
                 filteredRows++
                 continue
             }
@@ -372,8 +414,6 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
             val hour = (((created - startEpoch) / 3600L) % 24L).let {
                 ((it + 24L) % 24L).toInt()
             }
-            val direction = if (rowInt(row, "isSend") == 1) "sent" else "received"
-            val messageType = classifyMessageType(rowInt(row, "type"))
             val key = MessageKey(talker, hour, direction, messageType)
             keyToCount[key] = (keyToCount[key] ?: 0L) + 1L
         }
@@ -576,7 +616,20 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         return names
     }
 
-    private fun classifyMessageType(code: Int): String = when (MessageType.fromCode(code)) {
+    private fun classifyMessageType(code: Int): String = when (code) {
+        // WeChat packs appmsg subtypes into the upper 24 bits as (subtype shl 24) or base.
+        // These codes are absent from MessageType.kt; semantics confirmed from content XML tags.
+        0x11000031 -> "channels_feed" // finder_feed / finder_live / mmreader share card
+        0x22000031 -> "system" // sysmsg / sysmsgtemplate / memberlist
+        0x11002712 -> "location" // system location message carrying a subtype
+        0x42000031 -> "group_note" // announcement / group_notice_item (appmsg 87)
+        0x90000007.toInt() -> "sports_rank" // championinfo / ranklistshowtype / score
+        0x90000006.toInt() -> "app" // appmsg subtype 17
+        0x40200031 -> "channels_live" // finder_live / live_widget / notifymsg
+        else -> classifyKnownMessageType(code)
+    }
+
+    private fun classifyKnownMessageType(code: Int): String = when (MessageType.fromCode(code)) {
         MessageType.MOMENTS -> "moments"
         MessageType.TEXT, MessageType.QUOTE -> "text"
         MessageType.IMAGE -> "image"
@@ -671,39 +724,63 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         }
     }
 
+    fun activeMessageGroups(): Set<String> = excludeMessageGroups.filter { it in ALL_MSG_FILTERS }.toSet()
+
+    fun excludedMessageTypes(): Set<String> =
+        activeMessageGroups().flatMapTo(HashSet()) { MSG_FILTER_TYPES[it].orEmpty() }
+
+    private fun queryWxIds(sql: String, args: Array<Any> = emptyArray<Any>(), label: String): Set<String> =
+        runCatching { WeDatabaseApi.executeQuery(sql, args) }
+            .onFailure { WeLogger.w(TAG, "failed to query $label", it) }
+            .getOrNull()
+            ?.mapNotNull { rowStr(it, "username").ifEmpty { null } }
+            ?.toSet() ?: emptySet()
+
+    private fun allConversationWxIds(): Set<String> =
+        queryWxIds("SELECT username FROM rconversation", emptyArray(), "conversations")
+
+    private fun groupWxIds(): Set<String> =
+        queryWxIds(
+            "SELECT username FROM rconversation WHERE username LIKE '%@chatroom'",
+            emptyArray(), "group conversations",
+        )
+
+    private fun contactCategoryWxIds(categories: Set<String>): Set<String> {
+        val clauses = ArrayList<String>()
+        val args = ArrayList<Any>()
+        if (CATEGORY_OFFICIAL in categories) {
+            clauses += "(username LIKE 'gh_%' OR (verifyFlag & 24) != 0)"
+        }
+        if (CATEGORY_SERVICE in categories) {
+            clauses += "(username IN (${SERVICE_WXIDS.joinToString(",") { "?" }}) OR username LIKE '%@app')"
+            args.addAll(SERVICE_WXIDS.asList())
+        }
+        if (clauses.isEmpty()) return emptySet()
+        return queryWxIds(
+            "SELECT username FROM rcontact WHERE ${clauses.joinToString(" OR ")}",
+            args.toTypedArray(), "contact categories",
+        )
+    }
+
+    private fun friendWxIds(): Set<String> =
+        queryWxIds(
+            "SELECT username FROM rcontact WHERE encryptUsername != '' AND verifyFlag = 0",
+            emptyArray(), "friends",
+        )
+
     /** Resolves enabled automatic exclusion categories against WeChat's conversation/contact tables. */
     private fun autoExcludedWxIds(): Set<String> {
         val categories = activeCategories()
         if (categories.isEmpty() || !WeDatabaseApi.isReady) return emptySet()
         val result = HashSet<String>()
         if (CATEGORY_FOLDED in categories) result += foldedConversationWxIds()
-
-        if (CATEGORY_GROUP in categories) {
-            runCatching {
-                WeDatabaseApi.executeQuery(
-                    "SELECT username FROM rconversation WHERE username LIKE '%@chatroom'",
-                ).mapNotNull { rowStr(it, "username").ifEmpty { null } }.toSet()
-            }.onFailure { WeLogger.w(TAG, "failed to query group conversations", it) }
-                .getOrNull()?.let { result += it }
-        }
-
-        val contactClauses = ArrayList<String>()
-        val contactArgs = ArrayList<Any>()
-        if (CATEGORY_OFFICIAL in categories) {
-            contactClauses += "(username LIKE 'gh_%' OR (verifyFlag & 24) != 0)"
-        }
-        if (CATEGORY_SERVICE in categories) {
-            contactClauses += "(username IN (${SERVICE_WXIDS.joinToString(",") { "?" }}) OR username LIKE '%@app')"
-            contactArgs.addAll(SERVICE_WXIDS.asList())
-        }
-        if (contactClauses.isNotEmpty()) {
-            runCatching {
-                WeDatabaseApi.executeQuery(
-                    "SELECT username FROM rcontact WHERE ${contactClauses.joinToString(" OR ")}",
-                    contactArgs.toTypedArray(),
-                ).mapNotNull { rowStr(it, "username").ifEmpty { null } }.toSet()
-            }.onFailure { WeLogger.w(TAG, "failed to query contact categories", it) }
-                .getOrNull()?.let { result += it }
+        if (CATEGORY_GROUP in categories) result += groupWxIds()
+        result += contactCategoryWxIds(categories)
+        if (CATEGORY_SINGLE in categories || CATEGORY_NON_FRIEND in categories) {
+            val allConversations = allConversationWxIds()
+            val nonSingle = groupWxIds() + contactCategoryWxIds(setOf(CATEGORY_OFFICIAL, CATEGORY_SERVICE))
+            if (CATEGORY_SINGLE in categories) result += allConversations - nonSingle
+            if (CATEGORY_NON_FRIEND in categories) result += allConversations - friendWxIds() - nonSingle
         }
         return result
     }

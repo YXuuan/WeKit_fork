@@ -4080,4 +4080,21 @@
     <string name="daily_stats_blacklist_manual">手动编辑黑名单（wxid）</string>
     <string name="daily_stats_blacklist_manual_title">手动编辑黑名单</string>
     <string name="daily_stats_blacklist_count">已排除 %1$d 个 wxid</string>
+    <string name="daily_stats_section_message_filter">消息类型过滤</string>
+    <string name="daily_stats_exclude_single">不统计「单聊」</string>
+    <string name="daily_stats_exclude_single_summary">跳过一对一的私人聊天会话</string>
+    <string name="daily_stats_exclude_non_friend">不统计「非好友会话」</string>
+    <string name="daily_stats_exclude_non_friend_summary">跳过临时会话及非好友发来的消息</string>
+    <string name="daily_stats_filter_voip">不统计「通话消息」</string>
+    <string name="daily_stats_filter_voip_summary">跳过语音/视频通话记录与通话气泡</string>
+    <string name="daily_stats_filter_system">不统计「系统与服务通知」</string>
+    <string name="daily_stats_filter_system_summary">跳过系统消息、服务通知、好友申请与状态消息</string>
+    <string name="daily_stats_filter_cards">不统计「卡片与内容分享」</string>
+    <string name="daily_stats_filter_cards_summary">跳过应用卡片、链接、视频号内容、音乐与商品</string>
+    <string name="daily_stats_filter_payments">不统计「红包与转账」</string>
+    <string name="daily_stats_filter_payments_summary">跳过红包、红包封面与转账（仅按类型计数）</string>
+    <string name="daily_stats_only_sent">仅统计「发出的消息」</string>
+    <string name="daily_stats_only_sent_summary">只统计自己发送的消息</string>
+    <string name="daily_stats_only_received">仅统计「收到的消息」</string>
+    <string name="daily_stats_only_received_summary">只统计接收到的消息</string>
 </resources>

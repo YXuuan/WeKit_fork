@@ -1455,17 +1455,21 @@ object ApiServer : ClickableFeature() {
                     appmsgLines += "$code:${subTypes.joinToString(",") { "${it.first}=${it.second}" }}"
                 }
             }
+            val stableVoipKeys = setOf(
+                "room_type", "msg_type", "business", "duration", "force_update",
+                "caller_memberid", "callee_memberid", "roomkey", "voiptype", "callmode", "av",
+            )
             val voipIndicators = WeDatabaseApi.executeQuery(
                 "SELECT content FROM message WHERE type = ? " +
                     "AND ((createTime BETWEEN ? AND ?) OR (createTime BETWEEN ? AND ?)) " +
-                    "ORDER BY createTime DESC LIMIT 40",
+                    "ORDER BY createTime DESC LIMIT 300",
                 arrayOf<Any>(50, *window),
-            ).mapNotNull { row ->
-                val nums = numericTagRegex.findAll(row["content"]?.toString().orEmpty())
-                    .map { "${it.groupValues[1]}=${it.groupValues[2]}" }
-                    .toSet()
-                if (nums.isEmpty()) null else nums.joinToString(",")
-            }.groupingBy { it }.eachCount().toList().sortedByDescending { it.second }.take(12)
+            ).flatMap { row ->
+                numericTagRegex.findAll(row["content"]?.toString().orEmpty())
+                    .map { it.groupValues[1] to it.groupValues[2] }
+                    .filter { it.first in stableVoipKeys }
+            }.groupingBy { "${it.first}=${it.second}" }.eachCount().toList()
+                .sortedByDescending { it.second }.take(24)
                 .joinToString("\n") { "${it.first} (x${it.second})" }
             textRes("raw_type_counts:\n$byCode\n\ncontent_tag_signatures:\n" +
                     sigLines.joinToString("\n") +

@@ -16,14 +16,21 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.composables.icons.materialsymbols.MaterialSymbols
 import com.composables.icons.materialsymbols.outlined.Article
+import com.composables.icons.materialsymbols.outlined.Block
+import com.composables.icons.materialsymbols.outlined.Call
 import com.composables.icons.materialsymbols.outlined.Check_circle
 import com.composables.icons.materialsymbols.outlined.Chevron_right
 import com.composables.icons.materialsymbols.outlined.Edit
 import com.composables.icons.materialsymbols.outlined.Group
+import com.composables.icons.materialsymbols.outlined.Mail
 import com.composables.icons.materialsymbols.outlined.Newspaper
+import com.composables.icons.materialsymbols.outlined.Notifications
+import com.composables.icons.materialsymbols.outlined.Payments
+import com.composables.icons.materialsymbols.outlined.Person
 import com.composables.icons.materialsymbols.outlined.Person_search
 import com.composables.icons.materialsymbols.outlined.Rule_settings
 import com.composables.icons.materialsymbols.outlined.Send
+import com.composables.icons.materialsymbols.outlined.Share
 import com.composables.icons.materialsymbols.outlined.Shield
 import com.composables.icons.materialsymbols.outlined.Smartphone
 import dev.ujhhgtg.wekit.R
@@ -55,6 +62,9 @@ fun DailyStatsSettingsScreen(
     var categories by remember {
         mutableStateOf(DailyStatsReport.ensureLegacyMigration().let { DailyStatsReport.activeCategories() })
     }
+    var messageGroups by remember { mutableStateOf(DailyStatsReport.activeMessageGroups()) }
+    var onlySent by remember { mutableStateOf(DailyStatsReport.onlySent) }
+    var onlyReceived by remember { mutableStateOf(DailyStatsReport.onlyReceived) }
     var blacklistInput by remember { mutableStateOf(DailyStatsReport.blacklist) }
 
     val hintInvalidUrl = stringResource(R.string.daily_stats_webhook_hint)
@@ -67,6 +77,12 @@ fun DailyStatsSettingsScreen(
         val updated = if (enabled) categories + category else categories - category
         categories = updated
         DailyStatsReport.excludeCategories = updated
+    }
+
+    fun toggleMessageGroup(group: String, enabled: Boolean) {
+        val updated = if (enabled) messageGroups + group else messageGroups - group
+        messageGroups = updated
+        DailyStatsReport.excludeMessageGroups = updated
     }
 
     M3ListScaffold(
@@ -189,6 +205,24 @@ fun DailyStatsSettingsScreen(
                     )
                 }
                 item {
+                    SwitchWidget(
+                        title = stringResource(R.string.daily_stats_exclude_single),
+                        description = stringResource(R.string.daily_stats_exclude_single_summary),
+                        icon = MaterialSymbols.Outlined.Person,
+                        checked = DailyStatsReport.CATEGORY_SINGLE in categories,
+                        onCheckedChange = { toggleCategory(DailyStatsReport.CATEGORY_SINGLE, it) },
+                    )
+                }
+                item {
+                    SwitchWidget(
+                        title = stringResource(R.string.daily_stats_exclude_non_friend),
+                        description = stringResource(R.string.daily_stats_exclude_non_friend_summary),
+                        icon = MaterialSymbols.Outlined.Block,
+                        checked = DailyStatsReport.CATEGORY_NON_FRIEND in categories,
+                        onCheckedChange = { toggleCategory(DailyStatsReport.CATEGORY_NON_FRIEND, it) },
+                    )
+                }
+                item {
                     BaseWidget(
                         title = stringResource(R.string.daily_stats_blacklist_pick),
                         description = blacklistCount,
@@ -257,6 +291,79 @@ fun DailyStatsSettingsScreen(
                         iconPlaceholder = true,
                         valueHint = stringResource(R.string.daily_stats_blacklist_hint),
                         singleLine = false,
+                    )
+                }
+            }
+        }
+
+        item {
+            SegmentedColumn(title = stringResource(R.string.daily_stats_section_message_filter)) {
+                item {
+                    SwitchWidget(
+                        title = stringResource(R.string.daily_stats_filter_voip),
+                        description = stringResource(R.string.daily_stats_filter_voip_summary),
+                        icon = MaterialSymbols.Outlined.Call,
+                        checked = DailyStatsReport.MSG_FILTER_VOIP in messageGroups,
+                        onCheckedChange = { toggleMessageGroup(DailyStatsReport.MSG_FILTER_VOIP, it) },
+                    )
+                }
+                item {
+                    SwitchWidget(
+                        title = stringResource(R.string.daily_stats_filter_system),
+                        description = stringResource(R.string.daily_stats_filter_system_summary),
+                        icon = MaterialSymbols.Outlined.Notifications,
+                        checked = DailyStatsReport.MSG_FILTER_SYSTEM in messageGroups,
+                        onCheckedChange = { toggleMessageGroup(DailyStatsReport.MSG_FILTER_SYSTEM, it) },
+                    )
+                }
+                item {
+                    SwitchWidget(
+                        title = stringResource(R.string.daily_stats_filter_cards),
+                        description = stringResource(R.string.daily_stats_filter_cards_summary),
+                        icon = MaterialSymbols.Outlined.Share,
+                        checked = DailyStatsReport.MSG_FILTER_CARDS in messageGroups,
+                        onCheckedChange = { toggleMessageGroup(DailyStatsReport.MSG_FILTER_CARDS, it) },
+                    )
+                }
+                item {
+                    SwitchWidget(
+                        title = stringResource(R.string.daily_stats_filter_payments),
+                        description = stringResource(R.string.daily_stats_filter_payments_summary),
+                        icon = MaterialSymbols.Outlined.Payments,
+                        checked = DailyStatsReport.MSG_FILTER_PAYMENTS in messageGroups,
+                        onCheckedChange = { toggleMessageGroup(DailyStatsReport.MSG_FILTER_PAYMENTS, it) },
+                    )
+                }
+                item {
+                    SwitchWidget(
+                        title = stringResource(R.string.daily_stats_only_sent),
+                        description = stringResource(R.string.daily_stats_only_sent_summary),
+                        icon = MaterialSymbols.Outlined.Send,
+                        checked = onlySent,
+                        onCheckedChange = {
+                            onlySent = it
+                            DailyStatsReport.onlySent = it
+                            if (it) {
+                                onlyReceived = false
+                                DailyStatsReport.onlyReceived = false
+                            }
+                        },
+                    )
+                }
+                item {
+                    SwitchWidget(
+                        title = stringResource(R.string.daily_stats_only_received),
+                        description = stringResource(R.string.daily_stats_only_received_summary),
+                        icon = MaterialSymbols.Outlined.Mail,
+                        checked = onlyReceived,
+                        onCheckedChange = {
+                            onlyReceived = it
+                            DailyStatsReport.onlyReceived = it
+                            if (it) {
+                                onlySent = false
+                                DailyStatsReport.onlySent = false
+                            }
+                        },
                     )
                 }
             }
