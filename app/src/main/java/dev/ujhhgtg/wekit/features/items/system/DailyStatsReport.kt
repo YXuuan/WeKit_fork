@@ -75,26 +75,52 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
     private const val REPORT_DIR = "reports"
     private const val STARTUP_CHECK_DELAY_SECONDS = 5L
     private const val DISPLAY_NAME_BATCH_SIZE = 400
+    private const val MAX_BACKFILL_DAYS = 7
+    private const val RETRY_INTERVAL_MS = 10L * 60L * 1000L
+
+    const val CATEGORY_FOLDED = "folded"
+    const val CATEGORY_GROUP = "group"
+    const val CATEGORY_OFFICIAL = "official"
+    const val CATEGORY_SERVICE = "service"
+    val ALL_CATEGORIES = arrayOf(CATEGORY_FOLDED, CATEGORY_GROUP, CATEGORY_OFFICIAL, CATEGORY_SERVICE)
 
     /** WeChat's native folded-chat / hidden-chat containers in `rconversation.parentRef`. */
     private val FOLDED_PARENT_REFS = arrayOf("message_fold", "conversationboxservice")
+
+    /** WeChat internal service / system conversation wxids. */
+    private val SERVICE_WXIDS = arrayOf(
+        "weixin", "filehelper", "newsapp", "fmessage", "qqmail", "tmessage", "notifymessage",
+    )
 
     private val REPORT_ZONE: ZoneId = ZoneId.of("Asia/Shanghai")
 
     var reportEnabled by prefOption("daily_stats_enabled", true)
     var webhookEnabled by prefOption("daily_stats_webhook_enabled", false)
     var webhookUrl by prefOption("daily_stats_webhook_url", "")
-    var excludeFolded by prefOption("daily_stats_exclude_folded", false)
+    var excludeCategories by prefOption("daily_stats_exclude_categories", emptySet<String>())
     var blacklist by prefOption("daily_stats_blacklist", "")
     var lastStatus by prefOption("daily_stats_last_status", "")
     private var lastReportDate by prefOption("daily_stats_last_date", "")
+    private var lastCompletedDate by prefOption("daily_stats_last_completed_date", "")
     private var pendingDelivery by prefOption("daily_stats_pending_delivery", "")
+    private var legacyFoldedMigrated by prefOption("daily_stats_folded_migrated", false)
+    private var legacyExcludeFolded by prefOption("daily_stats_exclude_folded", false)
+
+    /** Backward-compatible accessor for the original single folded-chat filter. */
+    var excludeFolded: Boolean
+        get() = CATEGORY_FOLDED in excludeCategories
+        set(value) {
+            excludeCategories = if (value) excludeCategories + CATEGORY_FOLDED else excludeCategories - CATEGORY_FOLDED
+        }
 
     @Volatile
-    private var cachedLastDate: String = ""
+    private var cachedLastCompletedDate: String = ""
 
     @Volatile
     private var cachedPendingDelivery: String = ""
+
+    @Volatile
+    private var lastRetryAttemptMs: Long = 0L
 
     private val inFlight = AtomicBoolean(false)
     private val ioExecutor: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { runnable ->
@@ -102,10 +128,11 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
     }
 
     override fun onEnable() {
-        cachedLastDate = lastReportDate
+        ensureLegacyMigration()
+        cachedLastCompletedDate = lastCompletedDate
         cachedPendingDelivery = pendingDelivery
         WeDatabaseListenerApi.addListener(this)
-        debugLog { "onEnable lastDate=$lastReportDate pending=$pendingDelivery enabled=$reportEnabled" }
+        debugLog { "onEnable lastCompleted=$lastCompletedDate lastReport=$lastReportDate pending=$pendingDelivery enabled=$reportEnabled" }
         ioExecutor.schedule({ maybeGenerate() }, STARTUP_CHECK_DELAY_SECONDS, TimeUnit.SECONDS)
     }
 
@@ -115,39 +142,69 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
 
     override fun onInsert(table: String, values: ContentValues) {
         if (table != "message") return
-        debugLog { "onInsert message cachedLastDate=$cachedLastDate" }
-        // Fast path: no KvStore or database reads on the host's insert hook.
+        // Fast path: only an in-memory date comparison and an atomic flag on the host's insert hook.
         maybeGenerate()
     }
 
     /**
-     * @param force bypasses the once-per-day guard (used by "Generate now").
+     * Automatic path generates **completed natural days only** (yesterday and any missing days in
+     * between), never an empty/partial snapshot of today. A completed day is generated at most once;
+     * the next day's first WeChat activity triggers its finalization and backfills missed days.
+     *
+     * [force] bypasses the once-per-day guard and generates today's snapshot on demand.
      */
     fun maybeGenerate(force: Boolean = false) {
         if (!force && !reportEnabled) return
-        val today = LocalDate.now(REPORT_ZONE).toString()
-        debugLog { "maybeGenerate force=$force today=$today cachedLastDate=$cachedLastDate pending=${cachedPendingDelivery.isNotEmpty()} inFlight=${inFlight.get()}" }
-        if (!force) {
-            val pending = cachedPendingDelivery
-            if (today == cachedLastDate) {
-                if (pending.isNotEmpty()) scheduleRetry(pending)
-                return
+        ensureLegacyMigration()
+        val today = LocalDate.now(REPORT_ZONE)
+        val pending = cachedPendingDelivery
+        if (pending.isNotEmpty() && System.currentTimeMillis() - lastRetryAttemptMs >= RETRY_INTERVAL_MS) {
+            scheduleRetry(pending)
+            return
+        }
+        val targets = if (force) emptyList() else pendingCompletedDates(today)
+        debugLog {
+            "maybeGenerate force=$force today=$today lastCompleted=$cachedLastCompletedDate " +
+                "targets=${targets.joinToString(",")} pending=${pending.isNotEmpty()} inFlight=${inFlight.get()}"
+        }
+        if (!force && targets.isEmpty()) return
+        if (!inFlight.compareAndSet(false, true)) return
+        ioExecutor.execute {
+            runQuietly {
+                if (force) {
+                    generateForDate(today, force = true)
+                } else {
+                    generateCompletedDates(targets)
+                }
             }
-            // Also check the persisted value in case another process wrote it.
-            if (today == lastReportDate) {
-                cachedLastDate = today
-                if (pending.isNotEmpty()) scheduleRetry(pending)
-                return
-            }
-            if (!inFlight.compareAndSet(false, true)) return
-            ioExecutor.execute { runQuietly { generateForDate(force = false) } }
-        } else {
-            if (!inFlight.compareAndSet(false, true)) return
-            ioExecutor.execute { runQuietly { generateForDate(force = true) } }
         }
     }
 
+    /** Computes completed dates awaiting finalization, oldest first, capped at [MAX_BACKFILL_DAYS]. */
+    private fun pendingCompletedDates(today: LocalDate): List<LocalDate> {
+        val yesterday = today.minusDays(1)
+        val anchor = runCatching { LocalDate.parse(cachedLastCompletedDate) }.getOrNull()
+            ?: runCatching { LocalDate.parse(lastCompletedDate) }.getOrNull()
+        val earliest = today.minusDays(MAX_BACKFILL_DAYS.toLong())
+        val from = if (anchor == null) {
+            // Fresh install: only finalize the last completed day, not the entire history.
+            yesterday
+        } else {
+            val next = anchor.plusDays(1)
+            if (next.isAfter(earliest)) next else earliest
+        }
+        if (from.isAfter(yesterday)) return emptyList()
+        val result = ArrayList<LocalDate>()
+        var cursor = from
+        while (!cursor.isAfter(yesterday)) {
+            result.add(cursor)
+            cursor = cursor.plusDays(1)
+        }
+        return result
+    }
+
     private fun scheduleRetry(fileName: String) {
+        lastRetryAttemptMs = System.currentTimeMillis()
         if (!inFlight.compareAndSet(false, true)) return
         ioExecutor.execute { runQuietly { retryDelivery(fileName) } }
     }
@@ -163,19 +220,20 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         }
     }
 
-    private fun generateForDate(force: Boolean) {
-        val date = LocalDate.now(REPORT_ZONE)
-        val dateText = date.toString()
-        val pending = cachedPendingDelivery
-        debugLog { "generateForDate date=$dateText force=$force dbReady=${WeDatabaseApi.isReady} webhookEnabled=$webhookEnabled momentsActive=${WeMomentsApi.isActive}" }
-
-        if (!force && pending.isNotEmpty()) {
-            retryDelivery(pending)
-            return
+    private fun generateCompletedDates(dates: List<LocalDate>) {
+        for (date in dates) {
+            val ok = generateForDate(date, force = false)
+            if (!ok) break
         }
+    }
+
+    /** @return true when the report file was written successfully. */
+    private fun generateForDate(date: LocalDate, force: Boolean): Boolean {
+        val dateText = date.toString()
+        debugLog { "generateForDate date=$dateText force=$force dbReady=${WeDatabaseApi.isReady} webhookEnabled=$webhookEnabled momentsActive=${WeMomentsApi.isActive}" }
         if (!WeDatabaseApi.isReady) {
             appendStatus(dateText, "skip", "database_not_ready")
-            return
+            return false
         }
 
         val startEpoch = date.atStartOfDay(REPORT_ZONE).toEpochSecond()
@@ -191,7 +249,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         payload.put("account_wxid", runCatching { WeApi.selfWxId }.getOrNull().orEmpty())
 
         val excluded = excludedWxIds()
-        debugLog { "filter blacklist=${parseBlacklist()} foldedEnabled=$excludeFolded excludedTotal=${excluded.size}" }
+        debugLog { "filter blacklist=${parseBlacklist()} categories=${activeCategories()} excludedTotal=${excluded.size}" }
 
         payload.put("message_records", queryMessageRecords(startEpoch, endEpoch, excluded))
         payload.put("contact_changes", queryContactChanges(startEpoch, endEpoch, excluded))
@@ -234,11 +292,15 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
 
         if (!written) {
             appendStatus(dateText, "generate", "write_failed")
-            return
+            return false
         }
 
-        cachedLastDate = dateText
-        lastReportDate = dateText
+        if (!force) {
+            cachedLastCompletedDate = dateText
+            lastCompletedDate = dateText
+        }
+        val previous = runCatching { LocalDate.parse(lastReportDate) }.getOrNull()
+        if (previous == null || date.isAfter(previous)) lastReportDate = dateText
         cachedPendingDelivery = if (submit && postResult?.success != true) fileName else ""
         pendingDelivery = cachedPendingDelivery
 
@@ -247,7 +309,8 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
             postResult?.success == true -> "webhook_success"
             else -> "webhook_failed_http=${postResult?.httpCode ?: -1} ${postResult?.message.orEmpty()}".trim()
         }
-        appendStatus(dateText, "generate", detail)
+        appendStatus(dateText, if (force) "snapshot" else "generate", detail)
+        return true
     }
 
     private fun retryDelivery(fileName: String) {
@@ -519,6 +582,24 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         }.getOrDefault(false)
     }
 
+    @Volatile
+    private var legacyMigrationChecked = false
+
+    /** Migrates the legacy single `exclude_folded` preference into the category set once. */
+    fun ensureLegacyMigration() {
+        if (legacyMigrationChecked) return
+        synchronized(this) {
+            if (legacyMigrationChecked) return
+            if (!legacyFoldedMigrated) {
+                if (legacyExcludeFolded) excludeCategories = excludeCategories + CATEGORY_FOLDED
+                legacyFoldedMigrated = true
+            }
+            legacyMigrationChecked = true
+        }
+    }
+
+    fun activeCategories(): Set<String> = excludeCategories.filter { it in ALL_CATEGORIES }.toSet()
+
     /** Parses the user-configured blacklist into a set of plain wxids. */
     fun parseBlacklist(raw: String = blacklist): Set<String> =
         raw.split(Regex("[,\\n\\r;；\\s]+"))
@@ -528,7 +609,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
 
     /** wxids whose `rconversation.parentRef` puts them in WeChat's folded / hidden chats. */
     fun foldedConversationWxIds(): Set<String> {
-        if (!excludeFolded || !WeDatabaseApi.isReady) return emptySet()
+        if (CATEGORY_FOLDED !in activeCategories() || !WeDatabaseApi.isReady) return emptySet()
         val marks = FOLDED_PARENT_REFS.joinToString(",") { "?" }
         return runCatching {
             WeDatabaseApi.executeQuery(
@@ -541,7 +622,44 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         }
     }
 
-    private fun excludedWxIds(): Set<String> = parseBlacklist() + foldedConversationWxIds()
+    /** Resolves enabled automatic exclusion categories against WeChat's conversation/contact tables. */
+    private fun autoExcludedWxIds(): Set<String> {
+        val categories = activeCategories()
+        if (categories.isEmpty() || !WeDatabaseApi.isReady) return emptySet()
+        val result = HashSet<String>()
+        if (CATEGORY_FOLDED in categories) result += foldedConversationWxIds()
+
+        if (CATEGORY_GROUP in categories) {
+            runCatching {
+                WeDatabaseApi.executeQuery(
+                    "SELECT username FROM rconversation WHERE username LIKE '%@chatroom'",
+                ).mapNotNull { rowStr(it, "username").ifEmpty { null } }.toSet()
+            }.onFailure { WeLogger.w(TAG, "failed to query group conversations", it) }
+                .getOrNull()?.let { result += it }
+        }
+
+        val contactClauses = ArrayList<String>()
+        val contactArgs = ArrayList<Any>()
+        if (CATEGORY_OFFICIAL in categories) {
+            contactClauses += "(username LIKE 'gh_%' OR (verifyFlag & 24) != 0)"
+        }
+        if (CATEGORY_SERVICE in categories) {
+            contactClauses += "(username IN (${SERVICE_WXIDS.joinToString(",") { "?" }}) OR username LIKE '%@app')"
+            contactArgs.addAll(SERVICE_WXIDS.asList())
+        }
+        if (contactClauses.isNotEmpty()) {
+            runCatching {
+                WeDatabaseApi.executeQuery(
+                    "SELECT username FROM rcontact WHERE ${contactClauses.joinToString(" OR ")}",
+                    contactArgs.toTypedArray(),
+                ).mapNotNull { rowStr(it, "username").ifEmpty { null } }.toSet()
+            }.onFailure { WeLogger.w(TAG, "failed to query contact categories", it) }
+                .getOrNull()?.let { result += it }
+        }
+        return result
+    }
+
+    private fun excludedWxIds(): Set<String> = parseBlacklist() + autoExcludedWxIds()
 
     private data class WebhookResult(val success: Boolean, val httpCode: Int, val message: String)
 
@@ -611,12 +729,12 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         )
     }
 
-    /** Forces a fresh report for today on the single IO thread and shows a toast. */
+    /** Forces a fresh snapshot for today on the single IO thread and shows a toast. */
     fun generateNow(context: Context) {
         showToast(context, context.getString(R.string.daily_stats_toast_generating))
         ioExecutor.execute {
             if (inFlight.compareAndSet(false, true)) {
-                runQuietly { generateForDate(force = true) }
+                runQuietly { generateForDate(LocalDate.now(REPORT_ZONE), force = true) }
                 showToast(context, context.getString(R.string.daily_stats_toast_generated))
             }
         }

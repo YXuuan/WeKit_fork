@@ -16,6 +16,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -51,6 +52,8 @@ fun TextFieldDialogWidget(
     dismissLabel: String,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    icon: ImageVector? = null,
+    iconPlaceholder: Boolean = false,
     keyboardType: KeyboardType = KeyboardType.Text,
     filter: (String) -> String = { it },
     password: Boolean = false,
@@ -63,7 +66,8 @@ fun TextFieldDialogWidget(
 
     BaseWidget(
         modifier = modifier,
-        iconPlaceholder = false,
+        icon = icon,
+        iconPlaceholder = iconPlaceholder,
         title = title,
         description = when {
             value.isBlank() -> valueHint

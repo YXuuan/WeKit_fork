@@ -1,11 +1,9 @@
 package dev.ujhhgtg.wekit.activity.settings
 
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -19,20 +17,31 @@ import androidx.compose.ui.unit.dp
 import com.composables.icons.materialsymbols.MaterialSymbols
 import com.composables.icons.materialsymbols.outlined.Article
 import com.composables.icons.materialsymbols.outlined.Check_circle
+import com.composables.icons.materialsymbols.outlined.Chevron_right
+import com.composables.icons.materialsymbols.outlined.Edit
+import com.composables.icons.materialsymbols.outlined.Group
+import com.composables.icons.materialsymbols.outlined.Newspaper
+import com.composables.icons.materialsymbols.outlined.Person_search
 import com.composables.icons.materialsymbols.outlined.Rule_settings
 import com.composables.icons.materialsymbols.outlined.Send
 import com.composables.icons.materialsymbols.outlined.Shield
+import com.composables.icons.materialsymbols.outlined.Smartphone
 import dev.ujhhgtg.wekit.R
+import dev.ujhhgtg.wekit.features.api.core.WeDatabaseApi
+import dev.ujhhgtg.wekit.features.api.core.models.IWeContact
 import dev.ujhhgtg.wekit.features.items.system.DailyStatsReport
+import dev.ujhhgtg.wekit.ui.content.contacts.ContactsSelector
 import dev.ujhhgtg.wekit.ui.content.m3.BaseWidget
 import dev.ujhhgtg.wekit.ui.content.m3.ExpressiveBackButton
 import dev.ujhhgtg.wekit.ui.content.m3.SegmentedColumn
 import dev.ujhhgtg.wekit.ui.content.m3.SwitchWidget
+import dev.ujhhgtg.wekit.ui.content.m3.TextFieldDialogWidget
+import dev.ujhhgtg.wekit.ui.utils.showComposeDialog
 import dev.ujhhgtg.wekit.utils.android.showToast
 
 /**
  * Full-page settings for the daily WeChat stats report. Uses the same M3 Expressive
- * scaffold, segmented cards, switches and preference widgets as SettingsPager.
+ * scaffold, segmented cards, switches and row-driven input widgets as SettingsPager.
  */
 @Composable
 fun DailyStatsSettingsScreen(
@@ -43,12 +52,22 @@ fun DailyStatsSettingsScreen(
     var reportOn by remember { mutableStateOf(DailyStatsReport.reportEnabled) }
     var webhookOn by remember { mutableStateOf(DailyStatsReport.webhookEnabled) }
     var urlInput by remember { mutableStateOf(DailyStatsReport.webhookUrl) }
-    var excludeFolded by remember { mutableStateOf(DailyStatsReport.excludeFolded) }
+    var categories by remember {
+        mutableStateOf(DailyStatsReport.ensureLegacyMigration().let { DailyStatsReport.activeCategories() })
+    }
     var blacklistInput by remember { mutableStateOf(DailyStatsReport.blacklist) }
 
     val hintInvalidUrl = stringResource(R.string.daily_stats_webhook_hint)
     val msgSaved = stringResource(R.string.action_save)
+    val msgCancel = stringResource(R.string.dialog_cancel)
     val msgBlacklistSaved = stringResource(R.string.daily_stats_toast_blacklist_saved)
+    val blacklistCount = stringResource(R.string.daily_stats_blacklist_count, DailyStatsReport.parseBlacklist().size)
+
+    fun toggleCategory(category: String, enabled: Boolean) {
+        val updated = if (enabled) categories + category else categories - category
+        categories = updated
+        DailyStatsReport.excludeCategories = updated
+    }
 
     M3ListScaffold(
         title = stringResource(R.string.daily_stats_dialog_title),
@@ -67,6 +86,7 @@ fun DailyStatsSettingsScreen(
                         onCheckedChange = {
                             reportOn = it
                             DailyStatsReport.reportEnabled = it
+                            if (it) DailyStatsReport.maybeGenerate()
                         },
                     )
                 }
@@ -83,26 +103,11 @@ fun DailyStatsSettingsScreen(
                     )
                 }
                 item {
-                    OutlinedTextField(
+                    TextFieldDialogWidget(
+                        title = stringResource(R.string.daily_stats_webhook_label),
                         value = urlInput,
-                        onValueChange = { urlInput = it },
-                        modifier = Modifier
-                            .padding(horizontal = 16.dp)
-                            .fillMaxWidth(),
-                        label = { Text(stringResource(R.string.daily_stats_webhook_label)) },
-                        placeholder = { Text(hintInvalidUrl) },
-                        singleLine = true,
-                        isError = urlInput.isNotBlank() &&
-                            !DailyStatsReport.isValidWebhookUrl(urlInput.trim()),
-                    )
-                }
-                item {
-                    BaseWidget(
-                        title = stringResource(R.string.daily_stats_save_webhook),
-                        description = stringResource(R.string.daily_stats_save_webhook_summary),
-                        icon = MaterialSymbols.Outlined.Check_circle,
-                        onClick = {
-                            val trimmed = urlInput.trim()
+                        onValueChange = { draft ->
+                            val trimmed = draft.trim()
                             if (trimmed.isNotEmpty() && !DailyStatsReport.isValidWebhookUrl(trimmed)) {
                                 showToast(context, hintInvalidUrl)
                             } else {
@@ -111,6 +116,13 @@ fun DailyStatsSettingsScreen(
                                 showToast(context, msgSaved)
                             }
                         },
+                        dialogTitle = stringResource(R.string.daily_stats_webhook_label),
+                        confirmLabel = msgSaved,
+                        dismissLabel = msgCancel,
+                        icon = MaterialSymbols.Outlined.Check_circle,
+                        iconPlaceholder = true,
+                        valueHint = stringResource(R.string.daily_stats_webhook_none),
+                        singleLine = true,
                     )
                 }
                 item {
@@ -145,32 +157,90 @@ fun DailyStatsSettingsScreen(
                         title = stringResource(R.string.daily_stats_exclude_folded),
                         description = stringResource(R.string.daily_stats_exclude_folded_summary),
                         icon = MaterialSymbols.Outlined.Shield,
-                        checked = excludeFolded,
-                        onCheckedChange = {
-                            excludeFolded = it
-                            DailyStatsReport.excludeFolded = it
-                        },
+                        checked = DailyStatsReport.CATEGORY_FOLDED in categories,
+                        onCheckedChange = { toggleCategory(DailyStatsReport.CATEGORY_FOLDED, it) },
                     )
                 }
                 item {
-                    OutlinedTextField(
-                        value = blacklistInput,
-                        onValueChange = { blacklistInput = it },
-                        modifier = Modifier
-                            .padding(horizontal = 16.dp)
-                            .fillMaxWidth(),
-                        label = { Text(stringResource(R.string.daily_stats_blacklist_label)) },
-                        placeholder = { Text(stringResource(R.string.daily_stats_blacklist_hint)) },
-                        minLines = 3,
+                    SwitchWidget(
+                        title = stringResource(R.string.daily_stats_exclude_group),
+                        description = stringResource(R.string.daily_stats_exclude_group_summary),
+                        icon = MaterialSymbols.Outlined.Group,
+                        checked = DailyStatsReport.CATEGORY_GROUP in categories,
+                        onCheckedChange = { toggleCategory(DailyStatsReport.CATEGORY_GROUP, it) },
+                    )
+                }
+                item {
+                    SwitchWidget(
+                        title = stringResource(R.string.daily_stats_exclude_official),
+                        description = stringResource(R.string.daily_stats_exclude_official_summary),
+                        icon = MaterialSymbols.Outlined.Newspaper,
+                        checked = DailyStatsReport.CATEGORY_OFFICIAL in categories,
+                        onCheckedChange = { toggleCategory(DailyStatsReport.CATEGORY_OFFICIAL, it) },
+                    )
+                }
+                item {
+                    SwitchWidget(
+                        title = stringResource(R.string.daily_stats_exclude_service),
+                        description = stringResource(R.string.daily_stats_exclude_service_summary),
+                        icon = MaterialSymbols.Outlined.Smartphone,
+                        checked = DailyStatsReport.CATEGORY_SERVICE in categories,
+                        onCheckedChange = { toggleCategory(DailyStatsReport.CATEGORY_SERVICE, it) },
                     )
                 }
                 item {
                     BaseWidget(
-                        title = stringResource(R.string.daily_stats_save_blacklist),
-                        description = stringResource(R.string.daily_stats_save_blacklist_summary),
-                        icon = MaterialSymbols.Outlined.Check_circle,
+                        title = stringResource(R.string.daily_stats_blacklist_pick),
+                        description = blacklistCount,
+                        icon = MaterialSymbols.Outlined.Person_search,
                         onClick = {
-                            val normalized = DailyStatsReport.parseBlacklist(blacklistInput)
+                            DailyStatsReport.ensureLegacyMigration()
+                            val known: List<IWeContact> =
+                                listOf<IWeContact>() +
+                                    WeDatabaseApi.getFriends() +
+                                    WeDatabaseApi.getGroups() +
+                                    WeDatabaseApi.getOfficialAccounts()
+                            val selectedIds = DailyStatsReport.parseBlacklist()
+                            val knownIds = known.map { it.wxId }.toSet()
+                            val extras = (selectedIds - knownIds).sorted().map { id ->
+                                object : IWeContact {
+                                    override val wxId: String = id
+                                    override val nickname: String = id
+                                    override val displayName: String = id
+                                    override val avatarUrl: String = ""
+                                }
+                            }
+                            val contacts = known + extras
+                            showComposeDialog(context) {
+                                ContactsSelector(
+                                    title = stringResource(R.string.daily_stats_blacklist_pick_title),
+                                    contacts = contacts,
+                                    initialSelectedWxIds = selectedIds,
+                                    onDismiss = onDismiss,
+                                ) { selected ->
+                                    val normalized = selected.sorted().joinToString("\n")
+                                    DailyStatsReport.blacklist = normalized
+                                    blacklistInput = normalized
+                                    showToast(context, msgBlacklistSaved.format(selected.size))
+                                    onDismiss()
+                                }
+                            }
+                        },
+                        trailingContent = {
+                            Icon(
+                                MaterialSymbols.Outlined.Chevron_right,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        },
+                    )
+                }
+                item {
+                    TextFieldDialogWidget(
+                        title = stringResource(R.string.daily_stats_blacklist_manual),
+                        value = blacklistInput,
+                        onValueChange = { draft ->
+                            val normalized = DailyStatsReport.parseBlacklist(draft)
                                 .sorted()
                                 .joinToString("\n")
                             DailyStatsReport.blacklist = normalized
@@ -180,6 +250,13 @@ fun DailyStatsSettingsScreen(
                                 msgBlacklistSaved.format(normalized.lineSequence().count { it.isNotBlank() }),
                             )
                         },
+                        dialogTitle = stringResource(R.string.daily_stats_blacklist_manual_title),
+                        confirmLabel = msgSaved,
+                        dismissLabel = msgCancel,
+                        icon = MaterialSymbols.Outlined.Edit,
+                        iconPlaceholder = true,
+                        valueHint = stringResource(R.string.daily_stats_blacklist_hint),
+                        singleLine = false,
                     )
                 }
             }

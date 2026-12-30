@@ -4022,7 +4022,7 @@
     <string name="daily_stats_section_filter">篩選器</string>
     <string name="daily_stats_section_status">狀態</string>
     <string name="daily_stats_enable_report">啟用每日統計</string>
-    <string name="daily_stats_enable_report_summary">每日產生一份 JSON，漏報在下次微信活躍時補報</string>
+    <string name="daily_stats_enable_report_summary">每日定稿前一日完整 JSON，漏報在下次微信活躍時補報</string>
     <string name="daily_stats_enable_webhook">啟用 Webhook 提交</string>
     <string name="daily_stats_enable_webhook_summary">產生後 POST 至 WPS Webhook</string>
     <string name="daily_stats_webhook_label">Webhook 位址</string>
@@ -4032,7 +4032,7 @@
     <string name="daily_stats_last_status">上次狀態</string>
     <string name="daily_stats_none">暫無</string>
     <string name="daily_stats_generate_now">立即產生</string>
-    <string name="daily_stats_generate_now_summary">強制重新產生今日報表</string>
+    <string name="daily_stats_generate_now_summary">強制重新產生今日快照，不影響次日定稿</string>
     <string name="daily_stats_view_log">檢視模組日誌</string>
     <string name="daily_stats_share_report">分享最新 JSON</string>
     <string name="daily_stats_exclude_folded">不統計「折疊的聊天」</string>
@@ -4045,4 +4045,16 @@
     <string name="daily_stats_toast_generating">正在產生每日報表…</string>
     <string name="daily_stats_toast_generated">每日報表已產生</string>
     <string name="daily_stats_toast_no_report">找不到報表檔案</string>
+    <string name="daily_stats_webhook_none">未設定 Webhook 位址</string>
+    <string name="daily_stats_exclude_group">不統計「群聊」</string>
+    <string name="daily_stats_exclude_group_summary">略過所有 @chatroom 群會話</string>
+    <string name="daily_stats_exclude_official">不統計「公眾號」</string>
+    <string name="daily_stats_exclude_official_summary">略過公眾號與媒體帳號（gh_ 開頭或認證標誌命中）</string>
+    <string name="daily_stats_exclude_service">不統計「服務與系統帳號」</string>
+    <string name="daily_stats_exclude_service_summary">略過檔案傳輸助手、服務通知、企業應用等系統會話</string>
+    <string name="daily_stats_blacklist_pick">從聯絡人中選擇黑名單</string>
+    <string name="daily_stats_blacklist_pick_title">選擇不統計的會話</string>
+    <string name="daily_stats_blacklist_manual">手動編輯黑名單（wxid）</string>
+    <string name="daily_stats_blacklist_manual_title">手動編輯黑名單</string>
+    <string name="daily_stats_blacklist_count">已排除 %1$d 個 wxid</string>
 </resources>

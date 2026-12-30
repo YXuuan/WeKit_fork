@@ -4032,7 +4032,7 @@
     <string name="daily_stats_section_filter">Filters</string>
     <string name="daily_stats_section_status">Status</string>
     <string name="daily_stats_enable_report">Generate daily report</string>
-    <string name="daily_stats_enable_report_summary">One JSON file per day; backfilled on next WeChat activity</string>
+    <string name="daily_stats_enable_report_summary">Finalize the previous complete day each day; missed days are backfilled on next WeChat activity</string>
     <string name="daily_stats_enable_webhook">Submit via Webhook</string>
     <string name="daily_stats_enable_webhook_summary">POST the generated JSON to a WPS Webhook</string>
     <string name="daily_stats_webhook_label">Webhook URL</string>
@@ -4042,7 +4042,7 @@
     <string name="daily_stats_last_status">Last status</string>
     <string name="daily_stats_none">None</string>
     <string name="daily_stats_generate_now">Generate now</string>
-    <string name="daily_stats_generate_now_summary">Force a fresh report for today</string>
+    <string name="daily_stats_generate_now_summary">Force a fresh snapshot for today; next-day finalization is unaffected</string>
     <string name="daily_stats_view_log">View module logs</string>
     <string name="daily_stats_share_report">Share latest JSON</string>
     <string name="daily_stats_exclude_folded">Exclude folded chats</string>
@@ -4055,4 +4055,16 @@
     <string name="daily_stats_toast_generating">Generating daily report…</string>
     <string name="daily_stats_toast_generated">Daily report generated</string>
     <string name="daily_stats_toast_no_report">No report file found</string>
+    <string name="daily_stats_webhook_none">No Webhook URL configured</string>
+    <string name="daily_stats_exclude_group">Exclude group chats</string>
+    <string name="daily_stats_exclude_group_summary">Skip all @chatroom conversations</string>
+    <string name="daily_stats_exclude_official">Exclude official accounts</string>
+    <string name="daily_stats_exclude_official_summary">Skip accounts starting with gh_ or matching the verification flag</string>
+    <string name="daily_stats_exclude_service">Exclude service and system accounts</string>
+    <string name="daily_stats_exclude_service_summary">Skip File Helper, service notifications and enterprise app conversations</string>
+    <string name="daily_stats_blacklist_pick">Pick blacklisted contacts</string>
+    <string name="daily_stats_blacklist_pick_title">Select conversations to exclude</string>
+    <string name="daily_stats_blacklist_manual">Edit blacklist manually (wxid)</string>
+    <string name="daily_stats_blacklist_manual_title">Edit blacklist manually</string>
+    <string name="daily_stats_blacklist_count">%1$d wxid(s) excluded</string>
 </resources>
