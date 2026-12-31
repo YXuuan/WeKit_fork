@@ -1498,11 +1498,44 @@ object ApiServer : ClickableFeature() {
                 "duration_zero=${durations.count { it == 0L }} duration_positive=${durations.count { it > 0L }} " +
                 "max=${durations.maxOrNull() ?: 0L}\n" +
                 "duration_top=$durTop\nvoip_tables=$voipTables"
+            // Schema + value distributions of local call-history tables (column names + non-identifying stats only).
+            val callProbe = buildString {
+                val safeCol = Regex("(?i)^.*(type|status|state|kind|mode|direction|duration|second|length|result|reason|source|flag|is_?\\w*|call_?\\w*|video|voice).*$")
+                for (tbl in listOf("IPCallRecord", "IPCallMsg")) {
+                    val cols = runCatching {
+                        WeDatabaseApi.executeQuery("PRAGMA table_info($tbl)", emptyArray())
+                    }.getOrDefault(emptyList())
+                    if (cols.isEmpty()) {
+                        append("$tbl: <absent>\n")
+                        continue
+                    }
+                    val rowCount = runCatching {
+                        WeDatabaseApi.executeQuery("SELECT COUNT(*) AS c FROM $tbl", emptyArray())
+                            .firstOrNull()?.get("c")?.toString()
+                    }.getOrNull() ?: "?"
+                    val colNames = cols.mapNotNull { it["name"]?.toString() }
+                    append("$tbl rows=$rowCount cols=${colNames.joinToString(",")}\n")
+                    for (col in colNames.filter { it.matches(safeCol) }.take(20)) {
+                        val safe = col.replace("\"", "")
+                        val dist = runCatching {
+                            WeDatabaseApi.executeQuery(
+                                "SELECT \"$safe\" AS v, COUNT(*) AS c FROM $tbl GROUP BY \"$safe\" ORDER BY c DESC LIMIT 8",
+                                emptyArray(),
+                            ).joinToString(",") { row ->
+                                val v = row["v"]?.toString().orEmpty().take(40)
+                                "${v}x${row["c"]}"
+                            }
+                        }.getOrDefault("<err>")
+                        append("  $safe: $dist\n")
+                    }
+                }
+            }
             textRes("raw_type_counts:\n$byCode\n\ncontent_tag_signatures:\n" +
                     sigLines.joinToString("\n") +
                     "\n\nappmsg_subtypes:\n" + appmsgLines.joinToString("\n") +
                     "\n\nvoip_numeric_tags:\n" + voipIndicators +
-                    "\n\nvoip_proto:\n" + voipProto)
+                    "\n\nvoip_proto:\n" + voipProto +
+                    "\n\ncall_tables:\n" + callProbe)
         }
     }
 
