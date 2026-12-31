@@ -485,8 +485,8 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
             emptyArray(), "official accounts",
         )
         val serviceSet = queryWxIds(
-            "SELECT username FROM rcontact WHERE username IN (${SERVICE_WXIDS.joinToString(",") { "?" }}) OR username LIKE '%@app'",
-            arrayOf<Any>(*SERVICE_WXIDS), "service accounts",
+            "SELECT username FROM rcontact WHERE username LIKE '%@app'",
+            emptyArray(), "service accounts",
         )
         val friendSet = queryWxIds(
             "SELECT username FROM rcontact WHERE encryptUsername != '' AND verifyFlag = 0",
@@ -536,6 +536,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
             obj.put("message_count", count)
             obj.put("char_count", keyToChars[key] ?: 0L)
             obj.put("is_folded", key.wxid in foldedSet)
+            obj.put("is_friend", key.wxid in friendSet)
             obj.put("chat_kind", chatKindOf(key.wxid, officialSet, serviceSet, friendSet))
             array.put(obj)
         }
@@ -847,10 +848,10 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         friendSet: Set<String>,
     ): String = when {
         wxid.isGroupChatWxId -> "group"
+        wxid in SERVICE_WXIDS -> "system"
         wxid in officialSet || wxid.startsWith("gh_") -> "official"
-        wxid in serviceSet || wxid in SERVICE_WXIDS -> "service"
-        wxid in friendSet -> "friend"
-        else -> "non_friend"
+        wxid in serviceSet || wxid.endsWith("@app") -> "service"
+        else -> "single"
     }
 
     private fun typeGroupOf(messageType: String): String = when (messageType) {
