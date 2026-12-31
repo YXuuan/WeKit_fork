@@ -1592,6 +1592,29 @@ object ApiServer : ClickableFeature() {
                     "has_duration=$hasDuration len=${buf?.size ?: 0} hex=$hex"
                 }
             }.getOrDefault(emptyList())
+            // Compact full list of historical call bubbles so WPS historical rows can be backfilled
+            // with the real duration parsed from the CDATA text (no new calls are required).
+            val hmsRegex = Regex("通话时长\\s*(?:(\\d{1,2}):)?(\\d{1,2}):(\\d{2})")
+            val voipAll = runCatching {
+                WeDatabaseApi.executeQuery(
+                    "SELECT createTime, talker, isSend, content FROM message WHERE type = ? " +
+                        "AND ((createTime BETWEEN ? AND ?) OR (createTime BETWEEN ? AND ?)) " +
+                        "ORDER BY createTime ASC LIMIT 1000",
+                    arrayOf<Any>(50, *window),
+                ).map { row ->
+                    val txt = row["content"]?.toString().orEmpty()
+                    val bubbleText = bubbleTextRegex.find(txt)?.groupValues?.getOrNull(1).orEmpty()
+                    val sec = hmsRegex.find(bubbleText)?.let { m ->
+                        (m.groupValues[1].toLongOrNull() ?: 0L) * 3600L +
+                            (m.groupValues[2].toLongOrNull() ?: 0L) * 60L +
+                            (m.groupValues[3].toLongOrNull() ?: 0L)
+                    } ?: 0L
+                    val ts = row["createTime"]?.toString().orEmpty()
+                    val talker = row["talker"]?.toString().orEmpty()
+                    val send = row["isSend"]?.toString().orEmpty()
+                    "$ts|$talker|$send|$sec"
+                }
+            }.getOrDefault(emptyList())
             textRes("raw_type_counts:\n$byCode\n\ncontent_tag_signatures:\n" +
                     sigLines.joinToString("\n") +
                     "\n\nappmsg_subtypes:\n" + appmsgLines.joinToString("\n") +
@@ -1602,6 +1625,7 @@ object ApiServer : ClickableFeature() {
                     "\n\ncallish_tables:\n" + mediaOrCallTables.joinToString(",") +
                     "\n\nvoip_raw_samples:\n" + voipSamples.joinToString("\n---\n") +
                     "\n\nvoip_lvbuffer:\n" + voipLvBufferSamples.joinToString("\n") +
+                    "\n\nvoip_all:\n" + voipAll.joinToString("\n") +
                     "\n\nvoice_raw_samples:\n" + voiceSamples.joinToString("\n---\n"))
         }
     }
