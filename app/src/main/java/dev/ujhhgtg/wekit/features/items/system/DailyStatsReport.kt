@@ -337,7 +337,11 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         val messageRecords = queryMessageRecords(startEpoch, endEpoch, excluded)
         val contactChanges = queryContactChanges(startEpoch, endEpoch, excluded)
         val moments = queryMoments(startEpoch, endEpoch, excluded)
-        payload.put("summary", buildSummary(messageRecords, contactChanges, moments))
+        val friendsTotal = queryFriendTotal()
+        val summaryObj = buildSummary(messageRecords, contactChanges, moments)
+        summaryObj.put("friends_total", friendsTotal)
+        payload.put("friends_total", friendsTotal)
+        payload.put("summary", summaryObj)
         payload.put("message_records", messageRecords)
         payload.put("contact_changes", contactChanges)
         payload.put("moments", moments)
@@ -845,6 +849,18 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
             runCatching { WeDatabaseApi.getSelfProfileField(SelfProfileField.NAME, "")?.toString() }.getOrNull()
         )
         return profile
+    }
+
+    /** Current WeChat friend (personal contact) count, captured as a daily snapshot. */
+    private fun queryFriendTotal(): Int = runCatching {
+        WeDatabaseApi.executeQuery(
+            "SELECT COUNT(*) AS cnt FROM rcontact WHERE encryptUsername != '' AND verifyFlag = 0 " +
+                "AND username NOT LIKE '%@chatroom'",
+            emptyArray(),
+        ).firstOrNull()?.let { rowLong(it, "cnt").toInt() } ?: 0
+    }.getOrElse {
+        WeLogger.w(TAG, "failed to count friends", it)
+        0
     }
 
     private fun queryWxIds(sql: String, args: Array<Any> = emptyArray(), label: String): Set<String> =
