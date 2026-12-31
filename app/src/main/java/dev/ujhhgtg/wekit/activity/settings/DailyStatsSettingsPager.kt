@@ -47,6 +47,10 @@ fun DailyStatsSettingsScreen(onBack: () -> Unit) {
     var webhookOn by remember { mutableStateOf(DailyStatsReport.webhookEnabled) }
     var urlInput by remember { mutableStateOf(DailyStatsReport.webhookUrl) }
     var nicknameInput by remember { mutableStateOf(DailyStatsReport.reportNickname) }
+    var historyStart by remember { mutableStateOf("") }
+    var historyEnd by remember {
+        mutableStateOf(java.time.LocalDate.now().minusDays(1).toString())
+    }
     var useWhitelist by remember {
         mutableStateOf(DailyStatsReport.ensureLegacyMigration().let { DailyStatsReport.useWhitelist })
     }
@@ -130,6 +134,46 @@ fun DailyStatsSettingsScreen(onBack: () -> Unit) {
                         iconPlaceholder = true,
                         valueHint = stringResource(R.string.daily_stats_report_nickname_hint),
                         singleLine = true,
+                    )
+                }
+                item {
+                    TextFieldDialogWidget(
+                        title = stringResource(R.string.daily_stats_history_start),
+                        value = historyStart,
+                        onValueChange = { historyStart = it.trim() },
+                        dialogTitle = stringResource(R.string.daily_stats_history_start),
+                        confirmLabel = msgSaved,
+                        dismissLabel = msgCancel,
+                        icon = MaterialSymbols.Outlined.Article,
+                        iconPlaceholder = true,
+                        valueHint = stringResource(R.string.daily_stats_history_start_hint),
+                        singleLine = true,
+                    )
+                }
+                item {
+                    TextFieldDialogWidget(
+                        title = stringResource(R.string.daily_stats_history_end),
+                        value = historyEnd,
+                        onValueChange = { historyEnd = it.trim() },
+                        dialogTitle = stringResource(R.string.daily_stats_history_end),
+                        confirmLabel = msgSaved,
+                        dismissLabel = msgCancel,
+                        icon = MaterialSymbols.Outlined.Article,
+                        iconPlaceholder = true,
+                        valueHint = stringResource(R.string.daily_stats_history_end_hint),
+                        singleLine = true,
+                    )
+                }
+                item {
+                    BaseWidget(
+                        title = stringResource(R.string.daily_stats_history_backfill),
+                        description = stringResource(R.string.daily_stats_history_backfill_summary),
+                        icon = MaterialSymbols.Outlined.Article,
+                        onClick = {
+                            if (DailyStatsReport.startHistoryBackfill(historyStart, historyEnd)) {
+                                showToast(context, context.getString(R.string.daily_stats_history_queued))
+                            }
+                        },
                     )
                 }
                 item {

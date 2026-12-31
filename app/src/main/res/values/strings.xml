@@ -4091,4 +4091,11 @@
     <string name="daily_stats_filter_hint">Exports full raw data by default; configure persistent filtering in the WPS report</string>
     <string name="daily_stats_report_nickname">Report nickname</string>
     <string name="daily_stats_report_nickname_hint">Defaults to WeChat profile nickname; set manually if it is blank</string>
+    <string name="daily_stats_history_start">Backfill start date</string>
+    <string name="daily_stats_history_start_hint">yyyy-MM-dd; leave empty for earliest message</string>
+    <string name="daily_stats_history_end">Backfill end date</string>
+    <string name="daily_stats_history_end_hint">yyyy-MM-dd, defaults to yesterday</string>
+    <string name="daily_stats_history_backfill">Backfill history</string>
+    <string name="daily_stats_history_backfill_summary">Generate each day and upload sequentially (about 1 day per 1.5s)</string>
+    <string name="daily_stats_history_queued">History backfill queued</string>
 </resources>

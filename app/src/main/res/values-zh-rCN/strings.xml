@@ -4104,4 +4104,11 @@
     <string name="daily_stats_filter_hint">默认上报完整原始数据，建议在 WPS 报表中持久化筛选口径</string>
     <string name="daily_stats_report_nickname">上报昵称</string>
     <string name="daily_stats_report_nickname_hint">默认读取微信资料昵称；若昵称为空白字符可手动指定</string>
+    <string name="daily_stats_history_start">补报起始日期</string>
+    <string name="daily_stats_history_start_hint">yyyy-MM-dd，留空则自动取最早消息日期</string>
+    <string name="daily_stats_history_end">补报结束日期</string>
+    <string name="daily_stats_history_end_hint">yyyy-MM-dd，默认昨天</string>
+    <string name="daily_stats_history_backfill">补报历史数据</string>
+    <string name="daily_stats_history_backfill_summary">按天逐日生成并上传（约每 1.5 秒一天）</string>
+    <string name="daily_stats_history_queued">历史补报已加入队列</string>
 </resources>

@@ -79,7 +79,17 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
     private const val MAX_BACKFILL_DAYS = 7
     private const val RETRY_INTERVAL_MS = 10L * 60L * 1000L
     private const val MAX_RETRY_ATTEMPTS = 12
+    private const val HISTORY_STEP_DELAY_MS = 1_500L
+    private const val HISTORY_TICK_SECONDS = 60L
     private val WEEKDAY_LABELS = arrayOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+
+    /** WeChat internal service / system conversation wxids. */
+    private val SERVICE_WXIDS = arrayOf(
+        "weixin", "filehelper", "newsapp", "fmessage", "qqmail", "tmessage", "notifymessage",
+    )
+
+    /** WeChat's native folded-chat / hidden-chat containers in `rconversation.parentRef`. */
+    private val FOLDED_PARENT_REFS = arrayOf("message_fold", "conversationboxservice")
 
     private val REPORT_ZONE: ZoneId = ZoneId.of("Asia/Shanghai")
 
@@ -95,6 +105,8 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
     private var lastCompletedDate by prefOption("daily_stats_last_completed_date", "")
     private var pendingDelivery by prefOption("daily_stats_pending_delivery", "")
     private var retryAttempts by prefOption("daily_stats_retry_attempts", 0)
+    private var historyCursor by prefOption("daily_stats_history_cursor", "")
+    private var historyEnd by prefOption("daily_stats_history_end", "")
 
     @Volatile
     private var cachedLastCompletedDate: String = ""
@@ -121,6 +133,86 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
             { runQuietly { retryIfPending() } },
             RETRY_INTERVAL_MS, RETRY_INTERVAL_MS, TimeUnit.MILLISECONDS,
         )
+        ioExecutor.scheduleWithFixedDelay(
+            { runCatching { historyTick() } },
+            HISTORY_TICK_SECONDS, HISTORY_TICK_SECONDS, TimeUnit.SECONDS,
+        )
+    }
+
+    /** Resumes a queued history backfill one day per tick. */
+    private fun historyTick() {
+        val cursor = historyCursor
+        val end = historyEnd
+        if (cursor.isEmpty() || end.isEmpty()) return
+        val date = runCatching { LocalDate.parse(cursor) }.getOrNull()
+        val endDate = runCatching { LocalDate.parse(end) }.getOrNull()
+        if (date == null || endDate == null) {
+            historyCursor = ""
+            historyEnd = ""
+            return
+        }
+        if (date.isAfter(endDate)) {
+            historyCursor = ""
+            historyEnd = ""
+            appendStatus(end, "history", "complete")
+            return
+        }
+        if (!inFlight.compareAndSet(false, true)) return
+        ioExecutor.execute {
+            runQuietly {
+                val ok = generateForDate(date, force = true)
+                if (ok) {
+                    val next = date.plusDays(1)
+                    historyCursor = if (next.isAfter(endDate)) "" else next.toString()
+                    if (historyCursor.isEmpty()) {
+                        historyEnd = ""
+                        appendStatus(next.toString(), "history", "complete")
+                    } else {
+                        ioExecutor.schedule(
+                            { runQuietly { historyTick() } },
+                            HISTORY_STEP_DELAY_MS, TimeUnit.MILLISECONDS,
+                        )
+                    }
+                } else {
+                    appendStatus(date.toString(), "history", "step_failed_will_retry")
+                }
+            }
+        }
+    }
+
+    /** Queues a history backfill for [startText]..[endText] (yyyy-MM-dd); blank start = earliest message. */
+    fun startHistoryBackfill(startText: String, endText: String): Boolean {
+        val endDate = runCatching { LocalDate.parse(endText.trim()) }.getOrNull()
+        if (endDate == null) {
+            appendStatus(endText, "history", "invalid_end_date")
+            return false
+        }
+        val startDate = if (startText.isBlank()) earliestMessageDate() else {
+            runCatching { LocalDate.parse(startText.trim()) }.getOrNull()
+        }
+        if (startDate == null || startDate.isAfter(endDate)) {
+            appendStatus(startText, "history", "invalid_start_date")
+            return false
+        }
+        historyCursor = startDate.toString()
+        historyEnd = endDate.toString()
+        appendStatus(startDate.toString(), "history", "queued_end=$endDate")
+        ioExecutor.execute { runQuietly { historyTick() } }
+        return true
+    }
+
+    fun historyProgress(): String =
+        if (historyCursor.isEmpty()) "" else "$historyCursor ~ $historyEnd"
+
+    private fun earliestMessageDate(): LocalDate? {
+        if (!WeDatabaseApi.isReady) return null
+        val raw = runCatching {
+            WeDatabaseApi.executeQuery("SELECT MIN(createTime) AS min_time FROM message", emptyArray())
+                .firstOrNull()?.let { rowLong(it, "min_time") } ?: 0L
+        }.getOrNull() ?: 0L
+        if (raw <= 0L) return null
+        val seconds = if (raw > 100_000_000_000L) raw / 1000L else raw
+        return java.time.Instant.ofEpochSecond(seconds).atZone(REPORT_ZONE).toLocalDate()
     }
 
     override fun onDisable() {
@@ -383,6 +475,23 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         val keyToCount = LinkedHashMap<MessageKey, Long>()
         val keyToChars = LinkedHashMap<MessageKey, Long>()
         val talkers = HashSet<String>()
+        // Classification tags (exported as data so WPS can apply persistent filtering itself).
+        val foldedSet = queryWxIds(
+            "SELECT username FROM rconversation WHERE parentRef IN (?, ?)",
+            arrayOf<Any>(*FOLDED_PARENT_REFS), "folded conversations",
+        )
+        val officialSet = queryWxIds(
+            "SELECT username FROM rcontact WHERE username LIKE 'gh_%' OR (verifyFlag & 24) != 0",
+            emptyArray(), "official accounts",
+        )
+        val serviceSet = queryWxIds(
+            "SELECT username FROM rcontact WHERE username IN (${SERVICE_WXIDS.joinToString(",") { "?" }}) OR username LIKE '%@app'",
+            arrayOf<Any>(*SERVICE_WXIDS), "service accounts",
+        )
+        val friendSet = queryWxIds(
+            "SELECT username FROM rcontact WHERE encryptUsername != '' AND verifyFlag = 0",
+            emptyArray(), "friends",
+        )
         var filteredRows = 0
 
         for (row in rows) {
@@ -426,6 +535,8 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
             obj.put("type_group", typeGroupOf(key.messageType))
             obj.put("message_count", count)
             obj.put("char_count", keyToChars[key] ?: 0L)
+            obj.put("is_folded", key.wxid in foldedSet)
+            obj.put("chat_kind", chatKindOf(key.wxid, officialSet, serviceSet, friendSet))
             array.put(obj)
         }
         debugLog { "message groups=${keyToCount.size} talkers=${talkers.size} filteredRows=$filteredRows types=${keyToCount.map { it.key.messageType }.distinct()}" }
@@ -720,6 +831,26 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
             runCatching { WeDatabaseApi.getSelfProfileField(SelfProfileField.NAME, "")?.toString() }.getOrNull()
         )
         return profile
+    }
+
+    private fun queryWxIds(sql: String, args: Array<Any> = emptyArray(), label: String): Set<String> =
+        runCatching { WeDatabaseApi.executeQuery(sql, args) }
+            .onFailure { WeLogger.w(TAG, "failed to query $label", it) }
+            .getOrNull()
+            ?.mapNotNull { rowStr(it, "username").ifEmpty { null } }
+            ?.toSet() ?: emptySet()
+
+    private fun chatKindOf(
+        wxid: String,
+        officialSet: Set<String>,
+        serviceSet: Set<String>,
+        friendSet: Set<String>,
+    ): String = when {
+        wxid.isGroupChatWxId -> "group"
+        wxid in officialSet || wxid.startsWith("gh_") -> "official"
+        wxid in serviceSet || wxid in SERVICE_WXIDS -> "service"
+        wxid in friendSet -> "friend"
+        else -> "non_friend"
     }
 
     private fun typeGroupOf(messageType: String): String = when (messageType) {
