@@ -1561,6 +1561,13 @@ object ApiServer : ClickableFeature() {
                     emptyArray(),
                 ).mapNotNull { it["name"]?.toString() }
             }.getOrDefault(emptyList())
+            val voiceSamples = runCatching {
+                WeDatabaseApi.executeQuery(
+                    "SELECT content FROM message WHERE type = 34 AND content IS NOT NULL " +
+                        "ORDER BY createTime DESC LIMIT 3",
+                    emptyArray(),
+                ).map { row -> row["content"]?.toString().orEmpty().take(600) }
+            }.getOrDefault(emptyList())
             textRes("raw_type_counts:\n$byCode\n\ncontent_tag_signatures:\n" +
                     sigLines.joinToString("\n") +
                     "\n\nappmsg_subtypes:\n" + appmsgLines.joinToString("\n") +
@@ -1569,7 +1576,8 @@ object ApiServer : ClickableFeature() {
                     "\n\ncall_tables:\n" + callProbe +
                     "\n\nmessage_cols:\n" + messageCols.joinToString(",") +
                     "\n\ncallish_tables:\n" + mediaOrCallTables.joinToString(",") +
-                    "\n\nvoip_raw_samples:\n" + voipSamples.joinToString("\n---\n"))
+                    "\n\nvoip_raw_samples:\n" + voipSamples.joinToString("\n---\n") +
+                    "\n\nvoice_raw_samples:\n" + voiceSamples.joinToString("\n---\n"))
         }
     }
 
