@@ -94,7 +94,6 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
     private var lastCompletedDate by prefOption("daily_stats_last_completed_date", "")
     private var pendingDelivery by prefOption("daily_stats_pending_delivery", "")
     private var retryAttempts by prefOption("daily_stats_retry_attempts", 0)
-    private var legacyMigrationChecked = false
 
     @Volatile
     private var cachedLastCompletedDate: String = ""
