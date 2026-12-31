@@ -1530,12 +1530,46 @@ object ApiServer : ClickableFeature() {
                     }
                 }
             }
+            // Probe message table columns + raw content of a few type=50 rows to locate real call duration/type.
+            val messageCols = runCatching {
+                WeDatabaseApi.executeQuery("PRAGMA table_info(message)", emptyArray())
+                    .mapNotNull { it["name"]?.toString() }
+            }.getOrDefault(emptyList())
+            val voipSamples = runCatching {
+                val cols = if (messageCols.isNotEmpty()) messageCols.joinToString(",") { "\"$it\"" } else "*"
+                WeDatabaseApi.executeQuery(
+                    "SELECT $cols FROM message WHERE type = 50 ORDER BY createTime DESC LIMIT 3",
+                    emptyArray(),
+                ).map { row ->
+                    messageCols.mapNotNull { col ->
+                        val raw = row[col]
+                        val txt = when (raw) {
+                            null -> ""
+                            is ByteArray -> "<bytes:${raw.size}>"
+                            else -> raw.toString()
+                        }
+                        val shown = if (col == "content") txt.take(1800) else txt.take(160)
+                        "$col=$shown"
+                    }.joinToString(" | ")
+                }
+            }.getOrDefault(emptyList())
+            val mediaOrCallTables = runCatching {
+                WeDatabaseApi.executeQuery(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND (" +
+                        "lower(name) LIKE '%call%' OR lower(name) LIKE '%voip%' OR " +
+                        "lower(name) LIKE '%bubble%' OR lower(name) LIKE '%device%' OR lower(name) LIKE '%phone%') LIMIT 40",
+                    emptyArray(),
+                ).mapNotNull { it["name"]?.toString() }
+            }.getOrDefault(emptyList())
             textRes("raw_type_counts:\n$byCode\n\ncontent_tag_signatures:\n" +
                     sigLines.joinToString("\n") +
                     "\n\nappmsg_subtypes:\n" + appmsgLines.joinToString("\n") +
                     "\n\nvoip_numeric_tags:\n" + voipIndicators +
                     "\n\nvoip_proto:\n" + voipProto +
-                    "\n\ncall_tables:\n" + callProbe)
+                    "\n\ncall_tables:\n" + callProbe +
+                    "\n\nmessage_cols:\n" + messageCols.joinToString(",") +
+                    "\n\ncallish_tables:\n" + mediaOrCallTables.joinToString(",") +
+                    "\n\nvoip_raw_samples:\n" + voipSamples.joinToString("\n---\n"))
         }
     }
 

@@ -373,18 +373,14 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         })
 
         val jsonText = payload.toString(2)
-        // Delete any local copy once webhook delivery succeeded; keep it only for pending retry.
-        val written = if (delivered) {
-            runCatching { java.io.File(reportsDir().toString(), fileName).delete() }
-            true
-        } else {
-            runCatching {
-                val dir = reportsDir()
-                val tmp = dir / ".$fileName.tmp"
-                tmp.writeText(jsonText, Charsets.UTF_8)
-                tmp.moveReplacing(dir / fileName)
-            }.isFailure.not()
-        }
+        // Always keep a local copy; after successful delivery retain only the most recent 3 days.
+        val written = runCatching {
+            val dir = reportsDir()
+            val tmp = dir / ".$fileName.tmp"
+            tmp.writeText(jsonText, Charsets.UTF_8)
+            tmp.moveReplacing(dir / fileName)
+        }.isFailure.not()
+        if (written && delivered) pruneOldReports()
         debugLog { "report=$fileName bytes=${jsonText.length} written=$written delivered=$delivered" }
 
         if (!written) {
@@ -404,7 +400,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
 
         val detail = when {
             !submit -> "local_only"
-            delivered -> "webhook_success_local_removed"
+            delivered -> "webhook_success_local_kept_3d"
             else -> "webhook_failed_http=${postResult?.httpCode ?: -1} ${postResult?.message.orEmpty()}".trim()
         }
         appendStatus(dateText, if (force) "snapshot" else "generate", detail)
@@ -443,7 +439,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
             cachedPendingDelivery = ""
             pendingDelivery = ""
             retryAttempts = 0
-            runCatching { java.io.File(reportsDir().toString(), fileName).delete() }
+            pruneOldReports()
         } else {
             retryAttempts += 1
             if (retryAttempts >= MAX_RETRY_ATTEMPTS) {
@@ -787,6 +783,21 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         else -> "other"
     }
 
+    /** Deletes delivered report files older than the recent 3 calendar days (report-date based); pending files are kept. */
+    private fun pruneOldReports(keepDays: Long = 3) {
+        val cutoff = LocalDate.now(REPORT_ZONE).minusDays(keepDays - 1)
+        val pending = cachedPendingDelivery.ifEmpty { pendingDelivery }
+        val dir = reportsDir().toFile()
+        dir.listFiles()?.forEach { f ->
+            if (!f.isFile || !f.name.startsWith("wechat_stats_") || !f.name.endsWith(".json")) return@forEach
+            if (f.name == pending) return@forEach
+            val date = runCatching {
+                LocalDate.parse(f.name.removePrefix("wechat_stats_").removeSuffix(".json"))
+            }.getOrNull() ?: return@forEach
+            if (date.isBefore(cutoff)) runCatching { f.delete() }
+        }
+    }
+
     private fun reportsDir(): Path = (KnownPaths.moduleRoot / REPORT_DIR).createDirsSafe()
 
     /** Status events go through the module-wide WeLogger so LogsPager shows them uniformly. */
@@ -848,7 +859,11 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         val profile = normalizeNickname(
             runCatching { WeDatabaseApi.getSelfProfileField(SelfProfileField.NAME, "")?.toString() }.getOrNull()
         )
-        return profile
+        if (profile.isNotEmpty()) return profile
+        // Fallback: own contact row nickname when config storage does not expose NAME (e.g. secondary user profile).
+        return normalizeNickname(
+            runCatching { WeDatabaseApi.getFriend(WeApi.selfWxId)?.nickname }.getOrNull()
+        )
     }
 
     /** Current WeChat friend (personal contact) count, captured as a daily snapshot. */
