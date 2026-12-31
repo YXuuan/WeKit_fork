@@ -1491,10 +1491,21 @@ object ApiServer : ClickableFeature() {
                     emptyArray(),
                 ).mapNotNull { it["name"]?.toString() }.joinToString(",")
             }.getOrDefault("")
+            val bubbleTextRegex = Regex("<msg>\\s*<!\\[CDATA\\[([^\\]]*)\\]\\]>\\s*</msg>")
+            val bubbleTextCounts = voipContents.map { c ->
+                val text = bubbleTextRegex.find(c)?.groupValues?.getOrNull(1).orEmpty()
+                when {
+                    text.contains("通话时长") -> "duration_text"
+                    text.isEmpty() -> "empty"
+                    else -> "other_text"
+                }
+            }.groupingBy { it }.eachCount().toList().sortedByDescending { it.second }
+                .joinToString(",") { "${it.first}x${it.second}" }
             val voipProto = "voip_rows=${voipContents.size}\n" +
                 "room_type=${distOf(roomTypeRegex)}\n" +
                 "msg_type=${distOf(msgTypeRegex)}\n" +
                 "business=${distOf(businessRegex)}\n" +
+                "bubble_text=$bubbleTextCounts\n" +
                 "duration_zero=${durations.count { it == 0L }} duration_positive=${durations.count { it > 0L }} " +
                 "max=${durations.maxOrNull() ?: 0L}\n" +
                 "duration_top=$durTop\nvoip_tables=$voipTables"
@@ -1568,6 +1579,19 @@ object ApiServer : ClickableFeature() {
                     emptyArray(),
                 ).map { row -> row["content"]?.toString().orEmpty().take(600) }
             }.getOrDefault(emptyList())
+            val voipLvBufferSamples = runCatching {
+                WeDatabaseApi.executeQuery(
+                    "SELECT lvbuffer, content FROM message WHERE type = 50 AND lvbuffer IS NOT NULL " +
+                        "ORDER BY createTime DESC LIMIT 12",
+                    emptyArray(),
+                ).map { row ->
+                    val buf = row["lvbuffer"] as? ByteArray
+                    val txt = row["content"]?.toString().orEmpty()
+                    val hasDuration = bubbleTextRegex.find(txt)?.groupValues?.getOrNull(1).orEmpty().contains("通话时长")
+                    val hex = buf?.joinToString("") { "%02x".format(it) }.orEmpty().take(320)
+                    "has_duration=$hasDuration len=${buf?.size ?: 0} hex=$hex"
+                }
+            }.getOrDefault(emptyList())
             textRes("raw_type_counts:\n$byCode\n\ncontent_tag_signatures:\n" +
                     sigLines.joinToString("\n") +
                     "\n\nappmsg_subtypes:\n" + appmsgLines.joinToString("\n") +
@@ -1577,6 +1601,7 @@ object ApiServer : ClickableFeature() {
                     "\n\nmessage_cols:\n" + messageCols.joinToString(",") +
                     "\n\ncallish_tables:\n" + mediaOrCallTables.joinToString(",") +
                     "\n\nvoip_raw_samples:\n" + voipSamples.joinToString("\n---\n") +
+                    "\n\nvoip_lvbuffer:\n" + voipLvBufferSamples.joinToString("\n") +
                     "\n\nvoice_raw_samples:\n" + voiceSamples.joinToString("\n---\n"))
         }
     }

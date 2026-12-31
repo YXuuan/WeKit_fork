@@ -72,7 +72,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
     override val noSwitchWidget = true
 
     private const val TAG = "DailyStatsReport"
-    private const val SCHEMA_VERSION = "2.3"
+    private const val SCHEMA_VERSION = "2.4"
     private const val REPORT_DIR = "reports"
     private const val STARTUP_CHECK_DELAY_SECONDS = 5L
     private const val DISPLAY_NAME_BATCH_SIZE = 400
@@ -462,12 +462,14 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
             "SELECT talker, isSend, type, createTime, " +
                 "CASE WHEN type = ? AND typeof(content) = 'text' THEN min(length(content), 10000) ELSE 0 END AS char_len, " +
                 "CASE WHEN type IN (?, ?, ?) THEN content ELSE '' END AS call_content, " +
-                "CASE WHEN type = ? THEN content ELSE '' END AS voice_content " +
+                "CASE WHEN type = ? THEN content ELSE '' END AS voice_content, " +
+                "CASE WHEN type IN (?, ?, ?) THEN lvbuffer ELSE NULL END AS call_lvbuffer " +
                 "FROM message WHERE (createTime BETWEEN ? AND ?) OR (createTime BETWEEN ? AND ?)",
             arrayOf<Any>(
                 MessageType.TEXT.code,
                 MessageType.VOIP.code, MessageType.VOIP_NOTIFY.code, MessageType.VOIP_INVITE.code,
                 MessageType.VOICE.code,
+                MessageType.VOIP.code, MessageType.VOIP_NOTIFY.code, MessageType.VOIP_INVITE.code,
                 startEpoch, endEpoch, startEpoch * 1000L, endEpoch * 1000L,
             ),
         )
@@ -521,7 +523,8 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
                 ((it + 24L) % 24L).toInt()
             }
             val callContent = rowStr(row, "call_content")
-            val callMode = if (messageType == "voip") parseCallMode(callContent) else ""
+            val callLvBuffer = row["call_lvbuffer"] as? ByteArray
+            val callMode = if (messageType == "voip") parseCallMode(callContent, callLvBuffer) else ""
             val key = MessageKey(talker, hour, direction, messageType, callMode)
             keyToCount[key] = (keyToCount[key] ?: 0L) + 1L
             val charLen = rowLong(row, "char_len")
@@ -1100,13 +1103,26 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
     private fun rowInt(row: Map<String, Any?>, key: String): Int = rowLong(row, key).toInt()
 
     /**
-     * WeChat voice/video call bubbles (type 50) store XML like
-     * `<VoIPBubbleMsg>...<duration>N</duration>...</VoIPBubbleMsg>`. The unit is seconds.
-     * WeChat also writes `duration=0` for calls that never connected; in that case 0 is returned.
-     * Only the numeric duration is read here — the rest of the payload is never exported or logged.
+     * WeChat voice/video call bubbles (type 50) put the real elapsed time in the
+     * CDATA <msg> text, e.g. `<msg><![CDATA[通话时长 11:16]]></msg>` (MM:SS,
+     * or HH:MM:SS for long calls). The XML `<duration>` tag is 0 on virtually
+     * all historical rows, so it is only a fallback. Unanswered/cancelled
+     * bubbles have no duration text and therefore return 0.
+     * Only the numeric duration is read here — chat text is never exported.
      */
     private fun parseCallDurationSeconds(content: String): Long {
         if (content.isEmpty() || !content.contains("VoIPBubbleMsg")) return 0L
+        val bubbleText = Regex("<msg>\\s*<!\\[CDATA\\[([^\\]]*)\\]\\]>\\s*</msg>")
+            .find(content)?.groupValues?.getOrNull(1)
+            ?: Regex("<msg>\\s*([^<]*)\\s*</msg>").find(content)?.groupValues?.getOrNull(1)
+            ?: ""
+        val hms = Regex("通话时长\\s*(?:(\\d{1,2}):)?(\\d{1,2}):(\\d{2})").find(bubbleText)
+        if (hms != null) {
+            val hours = hms.groupValues[1].toLongOrNull() ?: 0L
+            val minutes = hms.groupValues[2].toLongOrNull() ?: 0L
+            val seconds = hms.groupValues[3].toLongOrNull() ?: 0L
+            return hours * 3600L + minutes * 60L + seconds
+        }
         val tag = Regex("<duration>\\s*(\\d{1,7})\\s*</duration>").find(content)
         val raw = tag?.groupValues?.getOrNull(1)
             ?: Regex("duration\\s*=\\s*\"(\\d{1,7})\"").find(content)?.groupValues?.getOrNull(1)
@@ -1127,20 +1143,17 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
     }
 
     /**
-     * Distinguishes voice vs video calls from the VoIPBubbleMsg `room_type` marker
-     * (WeChat protocol convention: 1 = video-capable room, 2 = voice-only room).
-     * Returns "" when the marker is absent / unknown so callers can keep the row unsplit.
+     * Distinguishes voice vs video calls. `room_type=1` only denotes a 1:1 call
+     * room (it appears on both voice and video calls), so it must NOT be mapped to
+     * "video". Only explicit markers are used; "" keeps the row unsplit when the
+     * mode cannot be determined from the stored payload.
      */
-    private fun parseCallMode(content: String): String {
-        if (content.isEmpty()) return ""
-        val raw = Regex("<room_type>\\s*(\\d+)\\s*</room_type>").find(content)?.groupValues?.getOrNull(1)
-            ?: Regex("room_type\\s*=\\s*\"(\\d+)\"").find(content)?.groupValues?.getOrNull(1)
-            ?: return ""
-        return when (raw) {
-            "1" -> "video"
-            "2" -> "voice"
-            else -> ""
-        }
+    private fun parseCallMode(content: String, lvBuffer: ByteArray? = null): String {
+        val explicit = Regex("<(?:call_mode|callmode|voiptype|video_call|is_video)>\\s*([^<]+)\\s*</(?:call_mode|callmode|voiptype|video_call|is_video)>")
+            .find(content)?.groupValues?.getOrNull(1)?.trim()?.lowercase()
+        if (explicit == "video" || explicit == "1") return "video"
+        if (explicit == "voice" || explicit == "audio" || explicit == "0") return "voice"
+        return ""
     }
 
     private data class MessageKey(
