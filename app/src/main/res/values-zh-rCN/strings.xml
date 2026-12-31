@@ -4102,4 +4102,6 @@
     <string name="daily_stats_filter_saved">已保存 %1$d 个会话</string>
     <string name="daily_stats_filter_hint_title">筛选口径说明</string>
     <string name="daily_stats_filter_hint">默认上报完整原始数据，建议在 WPS 报表中持久化筛选口径</string>
+    <string name="daily_stats_report_nickname">上报昵称</string>
+    <string name="daily_stats_report_nickname_hint">默认读取微信资料昵称；若昵称为空白字符可手动指定</string>
 </resources>

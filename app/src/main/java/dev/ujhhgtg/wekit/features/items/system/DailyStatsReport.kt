@@ -89,6 +89,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
     /** Unified contact filter: empty list means no module-side filtering (raw data is exported). */
     var useWhitelist by prefOption("daily_stats_use_whitelist", false)
     var filterList by prefOption("daily_stats_filter_list", emptySet<String>())
+    var reportNickname by prefOption("daily_stats_report_nickname", "")
     var lastStatus by prefOption("daily_stats_last_status", "")
     private var lastReportDate by prefOption("daily_stats_last_date", "")
     private var lastCompletedDate by prefOption("daily_stats_last_completed_date", "")
@@ -234,11 +235,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         payload.put("period_end", endEpoch)
         payload.put("generated_at", OffsetDateTime.now(REPORT_ZONE).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME))
         payload.put("account_wxid", runCatching { WeApi.selfWxId }.getOrNull().orEmpty())
-        payload.put(
-            "account_nickname",
-            runCatching { WeDatabaseApi.getSelfProfileField(SelfProfileField.NAME, "")?.toString().orEmpty() }
-                .getOrNull().orEmpty(),
-        )
+        payload.put("account_nickname", resolveSelfNickname())
 
         val excluded = excludedWxIds()
         debugLog {
@@ -708,6 +705,21 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
             WeLogger.w(TAG, "failed to resolve whitelist conversations", it)
             emptySet()
         }
+    }
+
+    /** Prefers user-configured nickname; strips invisible filler characters from local profile names. */
+    fun normalizeNickname(raw: String?): String =
+        raw.orEmpty()
+            .replace(Regex("[\\u3164\\u200B-\\u200F\\u202A-\\u202E\\u2060\\uFEFF\\u00A0\\s]"), "")
+            .trim()
+
+    private fun resolveSelfNickname(): String {
+        val configured = normalizeNickname(reportNickname)
+        if (configured.isNotEmpty()) return configured
+        val profile = normalizeNickname(
+            runCatching { WeDatabaseApi.getSelfProfileField(SelfProfileField.NAME, "")?.toString() }.getOrNull()
+        )
+        return profile
     }
 
     private fun typeGroupOf(messageType: String): String = when (messageType) {

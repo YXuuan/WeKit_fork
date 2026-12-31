@@ -4079,4 +4079,6 @@
     <string name="daily_stats_filter_saved">已儲存 %1$d 個會話</string>
     <string name="daily_stats_filter_hint_title">篩選口徑說明</string>
     <string name="daily_stats_filter_hint">預設上報完整原始資料，建議在 WPS 報表中持久化篩選口徑</string>
+    <string name="daily_stats_report_nickname">上報暱稱</string>
+    <string name="daily_stats_report_nickname_hint">預設讀取微信資料暱稱；若暱稱空白字元可手動指定</string>
 </resources>

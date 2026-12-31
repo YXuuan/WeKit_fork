@@ -4089,4 +4089,6 @@
     <string name="daily_stats_filter_saved">Saved %1$d conversations</string>
     <string name="daily_stats_filter_hint_title">Filtering policy</string>
     <string name="daily_stats_filter_hint">Exports full raw data by default; configure persistent filtering in the WPS report</string>
+    <string name="daily_stats_report_nickname">Report nickname</string>
+    <string name="daily_stats_report_nickname_hint">Defaults to WeChat profile nickname; set manually if it is blank</string>
 </resources>

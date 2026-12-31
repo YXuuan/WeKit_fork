@@ -19,6 +19,7 @@ import com.composables.icons.materialsymbols.MaterialSymbols
 import com.composables.icons.materialsymbols.outlined.Article
 import com.composables.icons.materialsymbols.outlined.Check_circle
 import com.composables.icons.materialsymbols.outlined.Chevron_right
+import com.composables.icons.materialsymbols.outlined.Person
 import com.composables.icons.materialsymbols.outlined.Person_search
 import com.composables.icons.materialsymbols.outlined.Send
 import com.composables.icons.materialsymbols.outlined.Shield
@@ -45,6 +46,7 @@ fun DailyStatsSettingsScreen(onBack: () -> Unit) {
     var reportOn by remember { mutableStateOf(DailyStatsReport.reportEnabled) }
     var webhookOn by remember { mutableStateOf(DailyStatsReport.webhookEnabled) }
     var urlInput by remember { mutableStateOf(DailyStatsReport.webhookUrl) }
+    var nicknameInput by remember { mutableStateOf(DailyStatsReport.reportNickname) }
     var useWhitelist by remember {
         mutableStateOf(DailyStatsReport.ensureLegacyMigration().let { DailyStatsReport.useWhitelist })
     }
@@ -108,6 +110,25 @@ fun DailyStatsSettingsScreen(onBack: () -> Unit) {
                         icon = MaterialSymbols.Outlined.Check_circle,
                         iconPlaceholder = true,
                         valueHint = stringResource(R.string.daily_stats_webhook_none),
+                        singleLine = true,
+                    )
+                }
+                item {
+                    TextFieldDialogWidget(
+                        title = stringResource(R.string.daily_stats_report_nickname),
+                        value = nicknameInput,
+                        onValueChange = { draft ->
+                            val normalized = DailyStatsReport.normalizeNickname(draft)
+                            DailyStatsReport.reportNickname = normalized
+                            nicknameInput = normalized
+                            showToast(context, msgSaved)
+                        },
+                        dialogTitle = stringResource(R.string.daily_stats_report_nickname),
+                        confirmLabel = msgSaved,
+                        dismissLabel = msgCancel,
+                        icon = MaterialSymbols.Outlined.Person,
+                        iconPlaceholder = true,
+                        valueHint = stringResource(R.string.daily_stats_report_nickname_hint),
                         singleLine = true,
                     )
                 }
