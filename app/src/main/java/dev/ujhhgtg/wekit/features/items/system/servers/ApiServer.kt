@@ -1404,7 +1404,7 @@ object ApiServer : ClickableFeature() {
 
         addTool(
             name = "sample-message-types",
-            description = "Read-only aggregate of raw message.type codes and VoIP/app XML tag signatures " +
+            description = "Read-only aggregate of raw message.type codes, VoIP/app XML tag signatures, and call room_type/duration distributions " +
                     "for the last N days. Returns counts and tag names only; no chat text or wxids.",
             inputSchema = ToolSchema(
                 properties = buildJsonObject {
@@ -1459,22 +1459,50 @@ object ApiServer : ClickableFeature() {
                 "room_type", "msg_type", "business", "duration", "force_update",
                 "caller_memberid", "callee_memberid", "roomkey", "voiptype", "callmode", "av",
             )
-            val voipIndicators = WeDatabaseApi.executeQuery(
+            val voipRows = WeDatabaseApi.executeQuery(
                 "SELECT content FROM message WHERE type = ? " +
                     "AND ((createTime BETWEEN ? AND ?) OR (createTime BETWEEN ? AND ?)) " +
                     "ORDER BY createTime DESC LIMIT 300",
                 arrayOf<Any>(50, *window),
-            ).flatMap { row ->
+            )
+            val voipIndicators = voipRows.flatMap { row ->
                 numericTagRegex.findAll(row["content"]?.toString().orEmpty())
                     .map { it.groupValues[1] to it.groupValues[2] }
                     .filter { it.first in stableVoipKeys }
             }.groupingBy { "${it.first}=${it.second}" }.eachCount().toList()
                 .sortedByDescending { it.second }.take(24)
                 .joinToString("\n") { "${it.first} (x${it.second})" }
+            // Voice vs video call markers + duration distribution (tag value names only, no payload text).
+            val roomTypeRegex = Regex("<room_type>\\s*(\\d+)\\s*</room_type>")
+            val durationRegex = Regex("<duration>\\s*(\\d+)\\s*</duration>")
+            val msgTypeRegex = Regex("<msg_type>\\s*(\\d+)\\s*</msg_type>")
+            val businessRegex = Regex("<business>\\s*(\\d+)\\s*</business>")
+            val voipContents = voipRows.map { it["content"]?.toString().orEmpty() }
+            fun distOf(regex: Regex): String = voipContents.mapNotNull { regex.find(it)?.groupValues?.get(1) }
+                .groupingBy { it }.eachCount().toList().sortedByDescending { it.second }
+                .joinToString(",") { "${it.first}x${it.second}" }
+            val durations = voipContents.mapNotNull { durationRegex.find(it)?.groupValues?.get(1)?.toLongOrNull() }
+            val durTop = durations.groupingBy { it }.eachCount().toList()
+                .sortedByDescending { it.second }.take(10).joinToString(",") { "${it.first}x${it.second}" }
+            val voipTables = runCatching {
+                WeDatabaseApi.executeQuery(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND " +
+                        "(lower(name) LIKE '%voip%' OR lower(name) LIKE '%call%') LIMIT 20",
+                    emptyArray(),
+                ).mapNotNull { it["name"]?.toString() }.joinToString(",")
+            }.getOrDefault("")
+            val voipProto = "voip_rows=${voipContents.size}\n" +
+                "room_type=${distOf(roomTypeRegex)}\n" +
+                "msg_type=${distOf(msgTypeRegex)}\n" +
+                "business=${distOf(businessRegex)}\n" +
+                "duration_zero=${durations.count { it == 0L }} duration_positive=${durations.count { it > 0L }} " +
+                "max=${durations.maxOrNull() ?: 0L}\n" +
+                "duration_top=$durTop\nvoip_tables=$voipTables"
             textRes("raw_type_counts:\n$byCode\n\ncontent_tag_signatures:\n" +
                     sigLines.joinToString("\n") +
                     "\n\nappmsg_subtypes:\n" + appmsgLines.joinToString("\n") +
-                    "\n\nvoip_numeric_tags:\n" + voipIndicators)
+                    "\n\nvoip_numeric_tags:\n" + voipIndicators +
+                    "\n\nvoip_proto:\n" + voipProto)
         }
     }
 

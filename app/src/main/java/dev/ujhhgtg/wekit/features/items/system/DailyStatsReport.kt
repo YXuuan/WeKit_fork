@@ -460,9 +460,14 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         // Character count is measured in memory from plain text messages only (no content is exported).
         val rows = WeDatabaseApi.executeQuery(
             "SELECT talker, isSend, type, createTime, " +
-                "CASE WHEN type = ? AND typeof(content) = 'text' THEN min(length(content), 10000) ELSE 0 END AS char_len " +
+                "CASE WHEN type = ? AND typeof(content) = 'text' THEN min(length(content), 10000) ELSE 0 END AS char_len, " +
+                "CASE WHEN type IN (?, ?, ?) THEN content ELSE '' END AS call_content " +
                 "FROM message WHERE (createTime BETWEEN ? AND ?) OR (createTime BETWEEN ? AND ?)",
-            arrayOf<Any>(MessageType.TEXT.code, startEpoch, endEpoch, startEpoch * 1000L, endEpoch * 1000L),
+            arrayOf<Any>(
+                MessageType.TEXT.code,
+                MessageType.VOIP.code, MessageType.VOIP_NOTIFY.code, MessageType.VOIP_INVITE.code,
+                startEpoch, endEpoch, startEpoch * 1000L, endEpoch * 1000L,
+            ),
         )
         WeLogger.i(TAG, "message rows=${rows.size} window=[$startEpoch,$endEpoch]")
         debugLog {
@@ -474,6 +479,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         }
         val keyToCount = LinkedHashMap<MessageKey, Long>()
         val keyToChars = LinkedHashMap<MessageKey, Long>()
+        val keyToCallSeconds = LinkedHashMap<MessageKey, Long>()
         val talkers = HashSet<String>()
         // Classification tags (exported as data so WPS can apply persistent filtering itself).
         val foldedSet = queryWxIds(
@@ -510,10 +516,14 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
             val hour = (((created - startEpoch) / 3600L) % 24L).let {
                 ((it + 24L) % 24L).toInt()
             }
-            val key = MessageKey(talker, hour, direction, messageType)
+            val callContent = rowStr(row, "call_content")
+            val callMode = if (messageType == "voip") parseCallMode(callContent) else ""
+            val key = MessageKey(talker, hour, direction, messageType, callMode)
             keyToCount[key] = (keyToCount[key] ?: 0L) + 1L
             val charLen = rowLong(row, "char_len")
             if (charLen > 0L) keyToChars[key] = (keyToChars[key] ?: 0L) + charLen
+            val callSeconds = parseCallDurationSeconds(callContent)
+            if (callSeconds > 0L) keyToCallSeconds[key] = (keyToCallSeconds[key] ?: 0L) + callSeconds
         }
 
         val displayNames = loadDisplayNames(talkers)
@@ -522,6 +532,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
                 .thenBy { it.key.hour }
                 .thenBy { it.key.direction }
                 .thenBy { it.key.messageType }
+                .thenBy { it.key.callMode }
         )
         val array = JSONArray()
         for ((key, count) in sorted) {
@@ -533,8 +544,10 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
             obj.put("direction", key.direction)
             obj.put("message_type", key.messageType)
             obj.put("type_group", typeGroupOf(key.messageType))
+            if (key.callMode.isNotEmpty()) obj.put("call_mode", key.callMode)
             obj.put("message_count", count)
             obj.put("char_count", keyToChars[key] ?: 0L)
+            keyToCallSeconds[key]?.takeIf { it > 0L }?.let { obj.put("call_duration_seconds", it) }
             obj.put("is_folded", key.wxid in foldedSet)
             obj.put("is_friend", key.wxid in friendSet)
             obj.put("chat_kind", chatKindOf(key.wxid, officialSet, serviceSet, friendSet))
@@ -888,6 +901,13 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         var sentChars = 0L
         var receivedChars = 0L
         var voip = 0L
+        var callSeconds = 0L
+        var callSecondsSent = 0L
+        var callSecondsReceived = 0L
+        var voiceCalls = 0L
+        var videoCalls = 0L
+        var voiceSeconds = 0L
+        var videoSeconds = 0L
         var momentsPosts = 0L
         var peakHour = 0
         var peakHourCount = 0L
@@ -920,6 +940,13 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
             val type = obj.optString("message_type")
             typeCounts[type] = (typeCounts[type] ?: 0L) + count
             if (type == "voip") voip += count
+            val callDur = obj.optLong("call_duration_seconds", 0L)
+            callSeconds += callDur
+            if (direction == "sent") callSecondsSent += callDur else callSecondsReceived += callDur
+            when (obj.optString("call_mode")) {
+                "voice" -> { voiceCalls += count; voiceSeconds += callDur }
+                "video" -> { videoCalls += count; videoSeconds += callDur }
+            }
             conversationIds += wxid
             val hourValue = obj.optInt("hour")
             val hourCount = (hourCounts[hourValue] ?: 0L) + count
@@ -953,6 +980,13 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         summary.put("received_conversations", receivedConversationIds.size)
         summary.put("active_hours", hourCounts.size)
         summary.put("voip_messages", voip)
+        summary.put("call_duration_seconds", callSeconds)
+        summary.put("call_duration_sent_seconds", callSecondsSent)
+        summary.put("call_duration_received_seconds", callSecondsReceived)
+        summary.put("voip_voice_messages", voiceCalls)
+        summary.put("voip_video_messages", videoCalls)
+        summary.put("call_duration_voice_seconds", voiceSeconds)
+        summary.put("call_duration_video_seconds", videoSeconds)
         summary.put("contact_adds", contactChanges.length())
         summary.put("moments_posts", momentsPosts)
         summary.put("moments_authors", momentAuthors.size)
@@ -1007,11 +1041,44 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
 
     private fun rowInt(row: Map<String, Any?>, key: String): Int = rowLong(row, key).toInt()
 
+    /**
+     * WeChat voice/video call bubbles (type 50) store XML like
+     * `<VoIPBubbleMsg>...<duration>N</duration>...</VoIPBubbleMsg>`. The unit is seconds.
+     * WeChat also writes `duration=0` for calls that never connected; in that case 0 is returned.
+     * Only the numeric duration is read here — the rest of the payload is never exported or logged.
+     */
+    private fun parseCallDurationSeconds(content: String): Long {
+        if (content.isEmpty() || !content.contains("VoIPBubbleMsg")) return 0L
+        val tag = Regex("<duration>\\s*(\\d{1,7})\\s*</duration>").find(content)
+        val raw = tag?.groupValues?.getOrNull(1)
+            ?: Regex("duration\\s*=\\s*\"(\\d{1,7})\"").find(content)?.groupValues?.getOrNull(1)
+            ?: return 0L
+        return raw.toLongOrNull() ?: 0L
+    }
+
+    /**
+     * Distinguishes voice vs video calls from the VoIPBubbleMsg `room_type` marker
+     * (WeChat protocol convention: 1 = video-capable room, 2 = voice-only room).
+     * Returns "" when the marker is absent / unknown so callers can keep the row unsplit.
+     */
+    private fun parseCallMode(content: String): String {
+        if (content.isEmpty()) return ""
+        val raw = Regex("<room_type>\\s*(\\d+)\\s*</room_type>").find(content)?.groupValues?.getOrNull(1)
+            ?: Regex("room_type\\s*=\\s*\"(\\d+)\"").find(content)?.groupValues?.getOrNull(1)
+            ?: return ""
+        return when (raw) {
+            "1" -> "video"
+            "2" -> "voice"
+            else -> ""
+        }
+    }
+
     private data class MessageKey(
         val wxid: String,
         val hour: Int,
         val direction: String,
         val messageType: String,
+        val callMode: String = "",
     )
 
     private data class MomentKey(
