@@ -4088,5 +4088,7 @@
     <string name="daily_stats_generate_history_end">截止日期</string>
     <string name="daily_stats_generate_history_end_hint">yyyy-MM-dd，預設昨天</string>
     <string name="daily_stats_generate_history_confirm">產生</string>
+    <string name="daily_stats_generate_history_interval">間隔（秒）</string>
+    <string name="daily_stats_generate_history_interval_hint">每天之間的等待秒數，預設 10，上傳慢時可調大</string>
     <string name="daily_stats_history_queued">歷史資料產生已加入佇列</string>
 </resources>

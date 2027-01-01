@@ -4098,5 +4098,7 @@
     <string name="daily_stats_generate_history_end">End date</string>
     <string name="daily_stats_generate_history_end_hint">yyyy-MM-dd; defaults to yesterday</string>
     <string name="daily_stats_generate_history_confirm">Generate</string>
+    <string name="daily_stats_generate_history_interval">Interval (seconds)</string>
+    <string name="daily_stats_generate_history_interval_hint">Wait between days; default 10, raise it if uploads are slow</string>
     <string name="daily_stats_history_queued">History generation queued</string>
 </resources>

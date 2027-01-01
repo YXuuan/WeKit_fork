@@ -79,7 +79,10 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
     private const val MAX_BACKFILL_DAYS = 7
     private const val RETRY_INTERVAL_MS = 10L * 60L * 1000L
     private const val MAX_RETRY_ATTEMPTS = 12
-    private const val HISTORY_STEP_DELAY_MS = 2_500L
+    /** Default gap between two history days (seconds); editable in the settings dialog. */
+    const val DEFAULT_HISTORY_INTERVAL_SECONDS = 10
+    private const val MIN_HISTORY_INTERVAL_SECONDS = 1
+    private const val MAX_HISTORY_INTERVAL_SECONDS = 600
     private const val HISTORY_RETRY_BASE_MS = 4_000L
     private const val HISTORY_RETRY_MAX_MS = 30_000L
     private const val HISTORY_TICK_SECONDS = 60L
@@ -102,6 +105,8 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
     var useWhitelist by prefOption("daily_stats_use_whitelist", false)
     var filterList by prefOption("daily_stats_filter_list", emptySet<String>())
     var reportNickname by prefOption("daily_stats_report_nickname", "")
+    /** Seconds to wait between consecutive history days (avoids WPS concurrent-script limit). */
+    var historyIntervalSeconds by prefOption("daily_stats_history_interval_seconds", DEFAULT_HISTORY_INTERVAL_SECONDS)
     var lastStatus by prefOption("daily_stats_last_status", "")
     private var lastReportDate by prefOption("daily_stats_last_date", "")
     private var lastCompletedDate by prefOption("daily_stats_last_completed_date", "")
@@ -187,10 +192,10 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
                         historyEnd = ""
                         appendStatus(next.toString(), "history", "complete")
                     } else {
-                        nextHistoryAttemptMs = System.currentTimeMillis() + HISTORY_STEP_DELAY_MS
+                        nextHistoryAttemptMs = System.currentTimeMillis() + historyStepDelayMs()
                         ioExecutor.schedule(
                             { runQuietly { historyTick() } },
-                            HISTORY_STEP_DELAY_MS, TimeUnit.MILLISECONDS,
+                            historyStepDelayMs(), TimeUnit.MILLISECONDS,
                         )
                     }
                 } else {
@@ -236,6 +241,10 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
 
     fun historyProgress(): String =
         if (historyCursor.isEmpty()) "" else "$historyCursor ~ $historyEnd"
+
+    /** Pause between two history days in milliseconds, clamped to 1..600 seconds. */
+    private fun historyStepDelayMs(): Long =
+        historyIntervalSeconds.coerceIn(MIN_HISTORY_INTERVAL_SECONDS, MAX_HISTORY_INTERVAL_SECONDS).toLong() * 1000L
 
     private fun earliestMessageDate(): LocalDate? {
         if (!WeDatabaseApi.isReady) return null
@@ -495,7 +504,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
             if (cachedUndelivered.isNotEmpty()) {
                 ioExecutor.schedule(
                     { if (inFlight.compareAndSet(false, true)) ioExecutor.execute { runQuietly { retryIfPending() } } },
-                    HISTORY_STEP_DELAY_MS, TimeUnit.MILLISECONDS,
+                    historyStepDelayMs(), TimeUnit.MILLISECONDS,
                 )
             }
         } else {

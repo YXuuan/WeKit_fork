@@ -59,6 +59,9 @@ fun DailyStatsSettingsScreen(onBack: () -> Unit) {
     var draftHistoryEnd by remember {
         mutableStateOf(java.time.LocalDate.now().minusDays(1).toString())
     }
+    var draftHistoryInterval by remember {
+        mutableStateOf(DailyStatsReport.historyIntervalSeconds.toString())
+    }
     var useWhitelist by remember {
         mutableStateOf(DailyStatsReport.ensureLegacyMigration().let { DailyStatsReport.useWhitelist })
     }
@@ -152,6 +155,7 @@ fun DailyStatsSettingsScreen(onBack: () -> Unit) {
                         onClick = {
                             draftHistoryStart = ""
                             draftHistoryEnd = java.time.LocalDate.now().minusDays(1).toString()
+                            draftHistoryInterval = DailyStatsReport.historyIntervalSeconds.toString()
                             showHistoryDialog = true
                         },
                     )
@@ -302,11 +306,25 @@ fun DailyStatsSettingsScreen(onBack: () -> Unit) {
                         ),
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    OutlinedTextField(
+                        value = draftHistoryInterval,
+                        onValueChange = { draft -> draftHistoryInterval = draft.filter { it.isDigit() }.take(4) },
+                        singleLine = true,
+                        label = { Text(stringResource(R.string.daily_stats_generate_history_interval)) },
+                        placeholder = { Text(stringResource(R.string.daily_stats_generate_history_interval_hint)) },
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                            keyboardType = KeyboardType.Number,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
                     showHistoryDialog = false
+                    draftHistoryInterval.toIntOrNull()?.let {
+                        DailyStatsReport.historyIntervalSeconds = it.coerceIn(1, 600)
+                    }
                     if (DailyStatsReport.startHistoryBackfill(draftHistoryStart, draftHistoryEnd)) {
                         showToast(context, context.getString(R.string.daily_stats_history_queued))
                     }
