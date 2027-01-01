@@ -1,7 +1,5 @@
 package dev.ujhhgtg.wekit.features.items.notifications
 
-/** Verbose diagnostics disabled: keep log volume comparable to module selection. */
-private const val DIAGNOSTICS_ENABLED = false
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -73,6 +71,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.concurrent.thread
 import java.util.concurrent.ConcurrentHashMap
+
+/** Verbose diagnostics disabled: keep log volume comparable to module selection. */
+private const val DIAGNOSTICS_ENABLED = false
 
 /**
  * 朋友圈通知: after each successful auto refresh, notify when selected friends post new Moments.

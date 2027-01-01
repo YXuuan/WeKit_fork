@@ -1,7 +1,5 @@
 package dev.ujhhgtg.wekit.features.items.moments
 
-/** Verbose diagnostics disabled: keep log volume comparable to module selection. */
-private const val DIAGNOSTICS_ENABLED = false
 
 import android.os.Handler
 import android.os.Looper
@@ -22,6 +20,9 @@ import dev.ujhhgtg.wekit.features.core.FeatureCategoryIds
 import dev.ujhhgtg.wekit.utils.TargetProcesses
 import dev.ujhhgtg.wekit.utils.WeLogger
 import java.io.ByteArrayOutputStream
+
+/** Verbose diagnostics disabled: keep log volume comparable to module selection. */
+private const val DIAGNOSTICS_ENABLED = false
 
 /**
  * 朋友圈关键词屏蔽: 在主信息流 SQL 层剔除命中关键词的 SnsInfo 行.
