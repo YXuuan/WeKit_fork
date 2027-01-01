@@ -4044,7 +4044,7 @@
     <string name="daily_stats_generate_now">Generate now</string>
     <string name="daily_stats_generate_now_summary">Force a fresh snapshot for today; next-day finalization is unaffected</string>
     <string name="daily_stats_view_log">View module logs</string>
-    <string name="daily_stats_share_report">Share latest JSON</string>
+    <string name="daily_stats_share_report">Share local JSON files</string>
     <string name="daily_stats_exclude_folded">Exclude folded chats</string>
     <string name="daily_stats_exclude_folded_summary">Skip conversations inside WeChat folded / hidden chats</string>
     <string name="daily_stats_blacklist_label">Blacklist (wxid)</string>
@@ -4091,11 +4091,12 @@
     <string name="daily_stats_filter_hint">Exports full raw data by default; configure persistent filtering in the WPS report</string>
     <string name="daily_stats_report_nickname">Report nickname</string>
     <string name="daily_stats_report_nickname_hint">Defaults to WeChat profile nickname; set manually if it is blank</string>
-    <string name="daily_stats_history_start">Backfill start date</string>
-    <string name="daily_stats_history_start_hint">yyyy-MM-dd; leave empty for earliest message</string>
-    <string name="daily_stats_history_end">Backfill end date</string>
-    <string name="daily_stats_history_end_hint">yyyy-MM-dd, defaults to yesterday</string>
-    <string name="daily_stats_history_backfill">Backfill history</string>
-    <string name="daily_stats_history_backfill_summary">Generate each day and upload sequentially (about 1 day per 1.5s)</string>
-    <string name="daily_stats_history_queued">History backfill queued</string>
+    <string name="daily_stats_generate_history">Generate history data</string>
+    <string name="daily_stats_generate_history_summary">Generate local JSON by date range; auto-upload when webhook is enabled, otherwise keep locally</string>
+    <string name="daily_stats_generate_history_start">Start date</string>
+    <string name="daily_stats_generate_history_start_hint">yyyy-MM-dd; blank = earliest message</string>
+    <string name="daily_stats_generate_history_end">End date</string>
+    <string name="daily_stats_generate_history_end_hint">yyyy-MM-dd; defaults to yesterday</string>
+    <string name="daily_stats_generate_history_confirm">Generate</string>
+    <string name="daily_stats_history_queued">History generation queued</string>
 </resources>

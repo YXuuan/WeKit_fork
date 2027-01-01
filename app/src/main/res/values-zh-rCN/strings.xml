@@ -4057,7 +4057,7 @@
     <string name="daily_stats_generate_now">立即生成</string>
     <string name="daily_stats_generate_now_summary">强制重新生成今日快照，不影响次日定稿</string>
     <string name="daily_stats_view_log">查看模块日志</string>
-    <string name="daily_stats_share_report">分享最新 JSON</string>
+    <string name="daily_stats_share_report">分享本地 JSON 文件</string>
     <string name="daily_stats_exclude_folded">不统计「折叠的聊天」</string>
     <string name="daily_stats_exclude_folded_summary">跳过微信「折叠的聊天」和「不显示该聊天」中的会话</string>
     <string name="daily_stats_blacklist_label">黑名单（wxid）</string>
@@ -4104,11 +4104,12 @@
     <string name="daily_stats_filter_hint">默认上报完整原始数据，建议在 WPS 报表中持久化筛选口径</string>
     <string name="daily_stats_report_nickname">上报昵称</string>
     <string name="daily_stats_report_nickname_hint">默认读取微信资料昵称；若昵称为空白字符可手动指定</string>
-    <string name="daily_stats_history_start">补报起始日期</string>
-    <string name="daily_stats_history_start_hint">yyyy-MM-dd，留空则自动取最早消息日期</string>
-    <string name="daily_stats_history_end">补报结束日期</string>
-    <string name="daily_stats_history_end_hint">yyyy-MM-dd，默认昨天</string>
-    <string name="daily_stats_history_backfill">补报历史数据</string>
-    <string name="daily_stats_history_backfill_summary">按天逐日生成并上传（约每 1.5 秒一天）</string>
-    <string name="daily_stats_history_queued">历史补报已加入队列</string>
+    <string name="daily_stats_generate_history">生成历史数据</string>
+    <string name="daily_stats_generate_history_summary">按日期范围生成历史数据；启用 Webhook 时自动上报，未启用则仅保留本地</string>
+    <string name="daily_stats_generate_history_start">起始日期</string>
+    <string name="daily_stats_generate_history_start_hint">yyyy-MM-dd，留空则自动取最早消息日期</string>
+    <string name="daily_stats_generate_history_end">截止日期</string>
+    <string name="daily_stats_generate_history_end_hint">yyyy-MM-dd，默认昨天</string>
+    <string name="daily_stats_generate_history_confirm">生成</string>
+    <string name="daily_stats_history_queued">历史数据生成已加入队列</string>
 </resources>

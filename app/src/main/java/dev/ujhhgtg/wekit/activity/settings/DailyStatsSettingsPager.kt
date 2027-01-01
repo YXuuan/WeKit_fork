@@ -1,11 +1,17 @@
 package dev.ujhhgtg.wekit.activity.settings
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -14,6 +20,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.composables.icons.materialsymbols.MaterialSymbols
 import com.composables.icons.materialsymbols.outlined.Article
@@ -47,8 +54,9 @@ fun DailyStatsSettingsScreen(onBack: () -> Unit) {
     var webhookOn by remember { mutableStateOf(DailyStatsReport.webhookEnabled) }
     var urlInput by remember { mutableStateOf(DailyStatsReport.webhookUrl) }
     var nicknameInput by remember { mutableStateOf(DailyStatsReport.reportNickname) }
-    var historyStart by remember { mutableStateOf("") }
-    var historyEnd by remember {
+    var showHistoryDialog by remember { mutableStateOf(false) }
+    var draftHistoryStart by remember { mutableStateOf("") }
+    var draftHistoryEnd by remember {
         mutableStateOf(java.time.LocalDate.now().minusDays(1).toString())
     }
     var useWhitelist by remember {
@@ -137,42 +145,14 @@ fun DailyStatsSettingsScreen(onBack: () -> Unit) {
                     )
                 }
                 item {
-                    TextFieldDialogWidget(
-                        title = stringResource(R.string.daily_stats_history_start),
-                        value = historyStart,
-                        onValueChange = { historyStart = it.trim() },
-                        dialogTitle = stringResource(R.string.daily_stats_history_start),
-                        confirmLabel = msgSaved,
-                        dismissLabel = msgCancel,
-                        icon = MaterialSymbols.Outlined.Article,
-                        iconPlaceholder = true,
-                        valueHint = stringResource(R.string.daily_stats_history_start_hint),
-                        singleLine = true,
-                    )
-                }
-                item {
-                    TextFieldDialogWidget(
-                        title = stringResource(R.string.daily_stats_history_end),
-                        value = historyEnd,
-                        onValueChange = { historyEnd = it.trim() },
-                        dialogTitle = stringResource(R.string.daily_stats_history_end),
-                        confirmLabel = msgSaved,
-                        dismissLabel = msgCancel,
-                        icon = MaterialSymbols.Outlined.Article,
-                        iconPlaceholder = true,
-                        valueHint = stringResource(R.string.daily_stats_history_end_hint),
-                        singleLine = true,
-                    )
-                }
-                item {
                     BaseWidget(
-                        title = stringResource(R.string.daily_stats_history_backfill),
-                        description = stringResource(R.string.daily_stats_history_backfill_summary),
+                        title = stringResource(R.string.daily_stats_generate_history),
+                        description = stringResource(R.string.daily_stats_generate_history_summary),
                         icon = MaterialSymbols.Outlined.Article,
                         onClick = {
-                            if (DailyStatsReport.startHistoryBackfill(historyStart, historyEnd)) {
-                                showToast(context, context.getString(R.string.daily_stats_history_queued))
-                            }
+                            draftHistoryStart = ""
+                            draftHistoryEnd = java.time.LocalDate.now().minusDays(1).toString()
+                            showHistoryDialog = true
                         },
                     )
                 }
@@ -188,7 +168,7 @@ fun DailyStatsSettingsScreen(onBack: () -> Unit) {
                     BaseWidget(
                         title = stringResource(R.string.daily_stats_share_report),
                         icon = MaterialSymbols.Outlined.Send,
-                        onClick = { DailyStatsReport.shareLatestReport(context) },
+                        onClick = { DailyStatsReport.shareLocalReports(context) },
                     )
                 }
             }
@@ -292,5 +272,49 @@ fun DailyStatsSettingsScreen(onBack: () -> Unit) {
         }
 
         item { Spacer(Modifier.height(CONTENT_BOTTOM_INSET)) }
+    }
+
+    if (showHistoryDialog) {
+        AlertDialog(
+            onDismissRequest = { showHistoryDialog = false },
+            title = { Text(stringResource(R.string.daily_stats_generate_history)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = draftHistoryStart,
+                        onValueChange = { draftHistoryStart = it.trim() },
+                        singleLine = true,
+                        label = { Text(stringResource(R.string.daily_stats_generate_history_start)) },
+                        placeholder = { Text(stringResource(R.string.daily_stats_generate_history_start_hint)) },
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                            keyboardType = KeyboardType.Date,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = draftHistoryEnd,
+                        onValueChange = { draftHistoryEnd = it.trim() },
+                        singleLine = true,
+                        label = { Text(stringResource(R.string.daily_stats_generate_history_end)) },
+                        placeholder = { Text(stringResource(R.string.daily_stats_generate_history_end_hint)) },
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                            keyboardType = KeyboardType.Date,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showHistoryDialog = false
+                    if (DailyStatsReport.startHistoryBackfill(draftHistoryStart, draftHistoryEnd)) {
+                        showToast(context, context.getString(R.string.daily_stats_history_queued))
+                    }
+                }) { Text(stringResource(R.string.daily_stats_generate_history_confirm)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showHistoryDialog = false }) { Text(msgCancel) }
+            },
+        )
     }
 }

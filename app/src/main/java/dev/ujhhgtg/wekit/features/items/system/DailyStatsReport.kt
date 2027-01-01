@@ -352,8 +352,8 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         val webhook = JSONObject()
         val url = webhookUrl.trim()
         val hasUrl = isValidWebhookUrl(url)
-        // Manual generation also submits when a valid URL is configured, even if auto-webhook is off.
-        val submit = hasUrl && (webhookEnabled || force)
+        // Submission follows the webhook switch only: when disabled, reports stay local.
+        val submit = hasUrl && webhookEnabled
         webhook.put("enabled", submit)
         webhook.put("status", when {
             !submit && !hasUrl -> "invalid_url"
@@ -818,10 +818,8 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         lastStatus = "$dateText | $event | $detail"
     }
 
-    /** Debug-only diagnostics; the lambda is not evaluated in release builds. */
-    private inline fun debugLog(block: () -> String) {
-        if (BuildConfig.DEBUG) WeLogger.d(TAG, block())
-    }
+    /** Diagnostics disabled: inline no-op keeps the lambda un-evaluated with zero log accumulation. */
+    private inline fun debugLog(block: () -> String) {}
 
     fun isValidWebhookUrl(raw: String): Boolean {
         if (raw.isBlank()) return false
@@ -1193,31 +1191,34 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         }
     }
 
-    fun shareLatestReport(context: Context) {
-        val latest = runCatching {
+    /** Shares all currently retained local report JSON files in one chooser. */
+    fun shareLocalReports(context: Context) {
+        val files = runCatching {
             java.io.File(reportsDir().toString()).listFiles()
                 ?.filter { it.isFile && it.name.startsWith("wechat_stats_") && it.name.endsWith(".json") }
-                ?.maxByOrNull { it.name }
-        }.getOrNull()
-        if (latest == null) {
+                ?.sortedBy { it.name }
+                .orEmpty()
+        }.getOrDefault(emptyList())
+        if (files.isEmpty()) {
             showToast(context, context.getString(R.string.daily_stats_toast_no_report))
             return
         }
         val authority = "${HostInfo.packageName}.external.fileprovider"
         val sendIntent = runCatching {
-            val uri = FileProvider.getUriForFile(context, authority, latest)
-            Intent(Intent.ACTION_SEND).apply {
+            val uris = ArrayList<android.net.Uri>(files.size)
+            files.forEach { uris.add(FileProvider.getUriForFile(context, authority, it)) }
+            Intent(Intent.ACTION_SEND_MULTIPLE).apply {
                 type = "application/json"
-                putExtra(Intent.EXTRA_STREAM, uri)
-                putExtra(Intent.EXTRA_SUBJECT, latest.name)
+                putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                putExtra(Intent.EXTRA_SUBJECT, "wechat_stats_${files.size}_files")
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
         }.getOrElse {
             WeLogger.w(TAG, "FileProvider share failed", it)
             Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
-                putExtra(Intent.EXTRA_SUBJECT, latest.name)
-                putExtra(Intent.EXTRA_TEXT, latest.readText(Charsets.UTF_8))
+                putExtra(Intent.EXTRA_SUBJECT, files.last().name)
+                putExtra(Intent.EXTRA_TEXT, runCatching { files.joinToString("\n") { it.readText(Charsets.UTF_8) } }.getOrDefault(""))
             }
         }
         runCatching {
@@ -1225,6 +1226,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
                 Intent.createChooser(sendIntent, context.getString(R.string.daily_stats_share_report))
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             )
-        }.onFailure { WeLogger.w(TAG, "failed to share latest report", it) }
+        }.onFailure { WeLogger.w(TAG, "failed to share local reports", it) }
     }
+
 }

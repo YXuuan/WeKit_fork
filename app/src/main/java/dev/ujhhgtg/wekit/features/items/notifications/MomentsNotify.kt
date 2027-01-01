@@ -1,5 +1,8 @@
 package dev.ujhhgtg.wekit.features.items.notifications
 
+/** Verbose diagnostics disabled: keep log volume comparable to module selection. */
+private const val DIAGNOSTICS_ENABLED = false
+
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -166,11 +169,11 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
             val template = tv.coerceToString()?.toString().orEmpty()
             if (template.isEmpty()) "" else String.format(template, *formatArgs)
         }.getOrNull().orEmpty()
-        if (BuildConfig.DEBUG) {
+        if (DIAGNOSTICS_ENABLED) {
             if (fallback.isEmpty()) {
                 WeLogger.e(TAG, "hostString fallback failed: id=0x${Integer.toHexString(id)}, direct=${ResourceDiagnostics.stringInfo(direct)}")
             } else {
-                WeLogger.i(TAG, "hostString fallback used: id=0x${Integer.toHexString(id)}, resultLen=${fallback.length}, direct=${ResourceDiagnostics.stringInfo(direct)}")
+                if (DIAGNOSTICS_ENABLED) WeLogger.i(TAG, "hostString fallback used: id=0x${Integer.toHexString(id)}, resultLen=${fallback.length}, direct=${ResourceDiagnostics.stringInfo(direct)}")
             }
         }
         return fallback
@@ -252,7 +255,7 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
             } else {
                 needsRebuild = true
             }
-            if (BuildConfig.DEBUG) {
+            if (DIAGNOSTICS_ENABLED) {
                 val current = scope
                 WeLogger.i(
                     TAG,
@@ -343,7 +346,7 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
             }
             scope = resolved
         }
-        if (BuildConfig.DEBUG) {
+        if (DIAGNOSTICS_ENABLED) {
             WeLogger.i(
                 TAG,
                 "scope resolved: account=${resolved.account} tagMembers=${resolved.tagMembers.size} " +
@@ -376,7 +379,7 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
                     val generation = synchronized(scopeLock) { scopeGeneration }
                     val resolved = resolveScope(account)
                     if (resolved == null) {
-                        if (BuildConfig.DEBUG) WeLogger.d(TAG, "scope resolve skipped: database not ready")
+                        if (DIAGNOSTICS_ENABLED) WeLogger.d(TAG, "scope resolve skipped: database not ready")
                     } else {
                         publishScope(resolved, generation)
                     }
@@ -403,23 +406,23 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
                 StarIcon,
                 { moment, _ ->
                     val owner = WeMomentsApi.getOwnerWxId(moment.snsInfo)
-                    if (BuildConfig.DEBUG) {
-                        WeLogger.d(TAG, "enable menu shouldShow: owner=$owner self=${WeApi.selfWxId} inList=${owner?.let(::isNotifyFriend)}")
+                    if (DIAGNOSTICS_ENABLED) {
+                        if (DIAGNOSTICS_ENABLED) WeLogger.d(TAG, "enable menu shouldShow: owner=$owner self=${WeApi.selfWxId} inList=${owner?.let(::isNotifyFriend)}")
                     }
                     !owner.isNullOrEmpty() && owner != WeApi.selfWxId && !isNotifyFriend(owner)
                 },
             ) { moment ->
                 val owner = WeMomentsApi.getOwnerWxId(moment.snsInfo)
-                if (BuildConfig.DEBUG) {
-                    WeLogger.d(TAG, "enable onClick: owner=$owner activity=${moment.activity.javaClass.name}, " +
+                if (DIAGNOSTICS_ENABLED) {
+                    if (DIAGNOSTICS_ENABLED) WeLogger.d(TAG, "enable onClick: owner=$owner activity=${moment.activity.javaClass.name}, " +
                         "before=${owner?.let(::isNotifyFriend)}")
                 }
                 if (!owner.isNullOrEmpty()) {
                     setNotifyFriend(owner, true)
                     showToast(moment.activity, moment.activity.localizedMomentsString(R.string.moments_notify_menu_enabled_toast))
                     DisplayDetails.refreshVisibleItems(moment.activity)
-                    if (BuildConfig.DEBUG) {
-                        WeLogger.d(TAG, "enable onClick done: owner=$owner after=${isNotifyFriend(owner)}")
+                    if (DIAGNOSTICS_ENABLED) {
+                        if (DIAGNOSTICS_ENABLED) WeLogger.d(TAG, "enable onClick done: owner=$owner after=${isNotifyFriend(owner)}")
                     }
                 }
             },
@@ -429,23 +432,23 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
                 StarIcon,
                 { moment, _ ->
                     val owner = WeMomentsApi.getOwnerWxId(moment.snsInfo)
-                    if (BuildConfig.DEBUG) {
-                        WeLogger.d(TAG, "disable menu shouldShow: owner=$owner self=${WeApi.selfWxId} inList=${owner?.let(::isNotifyFriend)}")
+                    if (DIAGNOSTICS_ENABLED) {
+                        if (DIAGNOSTICS_ENABLED) WeLogger.d(TAG, "disable menu shouldShow: owner=$owner self=${WeApi.selfWxId} inList=${owner?.let(::isNotifyFriend)}")
                     }
                     !owner.isNullOrEmpty() && owner != WeApi.selfWxId && isNotifyFriend(owner)
                 },
             ) { moment ->
                 val owner = WeMomentsApi.getOwnerWxId(moment.snsInfo)
-                if (BuildConfig.DEBUG) {
-                    WeLogger.d(TAG, "disable onClick: owner=$owner activity=${moment.activity.javaClass.name}, " +
+                if (DIAGNOSTICS_ENABLED) {
+                    if (DIAGNOSTICS_ENABLED) WeLogger.d(TAG, "disable onClick: owner=$owner activity=${moment.activity.javaClass.name}, " +
                         "before=${owner?.let(::isNotifyFriend)}")
                 }
                 if (!owner.isNullOrEmpty()) {
                     setNotifyFriend(owner, false)
                     showToast(moment.activity, moment.activity.localizedMomentsString(R.string.moments_notify_menu_disabled_toast))
                     DisplayDetails.refreshVisibleItems(moment.activity)
-                    if (BuildConfig.DEBUG) {
-                        WeLogger.d(TAG, "disable onClick done: owner=$owner after=${isNotifyFriend(owner)}")
+                    if (DIAGNOSTICS_ENABLED) {
+                        if (DIAGNOSTICS_ENABLED) WeLogger.d(TAG, "disable onClick done: owner=$owner after=${isNotifyFriend(owner)}")
                     }
                 }
             },
@@ -454,12 +457,12 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
 
     override fun onRefresh() {
         if (!AutoRefresh.isEnabled) {
-            if (BuildConfig.DEBUG) WeLogger.d(TAG, "onRefresh skipped: AutoRefresh disabled")
+            if (DIAGNOSTICS_ENABLED) WeLogger.d(TAG, "onRefresh skipped: AutoRefresh disabled")
             return
         }
         val account = WeApi.selfWxId
         if (account.isEmpty()) {
-            if (BuildConfig.DEBUG) WeLogger.d(TAG, "onRefresh skipped: self wxid empty")
+            if (DIAGNOSTICS_ENABLED) WeLogger.d(TAG, "onRefresh skipped: self wxid empty")
             return
         }
         // Also covers switching accounts inside a running process: the new account gets its
@@ -467,23 +470,23 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
         ensureWatermark()
         val watermark = KvStore.getLongOrDef(WATERMARK_KEY_PREFIX + account, 0L)
         if (watermark <= 0L) {
-            if (BuildConfig.DEBUG) WeLogger.d(TAG, "onRefresh skipped: watermark not initialized ($watermark)")
+            if (DIAGNOSTICS_ENABLED) WeLogger.d(TAG, "onRefresh skipped: watermark not initialized ($watermark)")
             return
         }
         val manualFriends = KvStore.getStringSetOrDef(FRIENDS_KEY, emptySet())
         val labelIds = loadSelectedTagIds(account)
         if (manualFriends.isEmpty() && labelIds.isEmpty()) {
-            if (BuildConfig.DEBUG) WeLogger.d(TAG, "onRefresh skipped: no friends or tags selected")
+            if (DIAGNOSTICS_ENABLED) WeLogger.d(TAG, "onRefresh skipped: no friends or tags selected")
             return
         }
-        if (BuildConfig.DEBUG) {
+        if (DIAGNOSTICS_ENABLED) {
             WeLogger.i(
                 TAG,
                 "onRefresh: manual=${manualFriends.joinToString()}, tags=$labelIds, watermark=${watermark}s, account=$account, " +
                     "process=${TargetProcesses.currentName}, thread=${Thread.currentThread().name}"
             )
-            WeLogger.d(TAG, "onRefresh caller:\n${WeLogger.currentStackTrace}")
-            WeLogger.d(TAG, "onRefresh resources: ${ResourceDiagnostics.describeResources(HostInfo.application.resources)}")
+            if (DIAGNOSTICS_ENABLED) WeLogger.d(TAG, "onRefresh caller:\n${WeLogger.currentStackTrace}")
+            if (DIAGNOSTICS_ENABLED) WeLogger.d(TAG, "onRefresh resources: ${ResourceDiagnostics.describeResources(HostInfo.application.resources)}")
         }
         thread(name = "MomentsNotifyScan") {
             runCatching {
@@ -532,22 +535,22 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
               AND (sourceType & ${WeMomentsApi.AD_SOURCE_FLAG}) = 0
             ORDER BY createTime DESC
         """.trimIndent()
-        if (BuildConfig.DEBUG) {
-            WeLogger.i(
+        if (DIAGNOSTICS_ENABLED) {
+            if (DIAGNOSTICS_ENABLED) WeLogger.i(
                 TAG,
                 "scanAndNotify start: account=$account watermark=${watermarkSeconds}s " +
                     "friends=${friends.joinToString()} process=${TargetProcesses.currentName} " +
                     "thread=${Thread.currentThread().name}"
             )
-            WeLogger.logChunkedD(TAG, "scanAndNotify sql:\n$sql")
-            WeLogger.d(TAG, "scanAndNotify resources: ${ResourceDiagnostics.describeResources(HostInfo.application.resources)}")
+            if (DIAGNOSTICS_ENABLED) WeLogger.logChunkedD(TAG, "scanAndNotify sql:\n$sql")
+            if (DIAGNOSTICS_ENABLED) WeLogger.d(TAG, "scanAndNotify resources: ${ResourceDiagnostics.describeResources(HostInfo.application.resources)}")
         }
         val posts = ArrayList<NewPost>()
         var scanned = 0
         var maxCreateTime = watermarkSeconds
         WeMomentsApi.rawQuerySnsInfo(sql, arrayOf(watermarkSeconds.toString())).use { cursor ->
-            if (BuildConfig.DEBUG) {
-                WeLogger.d(TAG, "scanAndNotify cursor: count=${cursor.count}, columns=${cursor.columnNames.joinToString()}")
+            if (DIAGNOSTICS_ENABLED) {
+                if (DIAGNOSTICS_ENABLED) WeLogger.d(TAG, "scanAndNotify cursor: count=${cursor.count}, columns=${cursor.columnNames.joinToString()}")
             }
             while (cursor.moveToNext()) {
                 scanned++
@@ -555,8 +558,8 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
                 val owner = cursor.getString(1).orEmpty()
                 val createTime = cursor.getLong(2)
                 if (createTime > maxCreateTime) maxCreateTime = createTime
-                if (BuildConfig.DEBUG) {
-                    WeLogger.d(
+                if (DIAGNOSTICS_ENABLED) {
+                    if (DIAGNOSTICS_ENABLED) WeLogger.d(
                         TAG,
                         "scan row[$scanned]: snsId=$snsId owner='$owner' createTime=$createTime " +
                             "self=${owner == WeApi.selfWxId} selected=${owner in friends} " +
@@ -569,23 +572,23 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
                 // record is consumed and the watermark still advances past them, so they never
                 // notify even if the keywords are relaxed later.
                 if (keywordCondition != null && cursor.getInt(4) != 0) {
-                    if (BuildConfig.DEBUG) {
-                        WeLogger.d(TAG, "scan row[$scanned]: hidden from feed by keyword rules, owner=$owner snsId=$snsId")
+                    if (DIAGNOSTICS_ENABLED) {
+                        if (DIAGNOSTICS_ENABLED) WeLogger.d(TAG, "scan row[$scanned]: hidden from feed by keyword rules, owner=$owner snsId=$snsId")
                     }
                     continue
                 }
                 if (!recordNotified(snsId.toString(), owner, createTime)) continue
                 val extracted = extractMoment(readContentBytes(cursor))
                 posts.add(NewPost(owner, extracted.tagRes, extracted.text))
-                if (BuildConfig.DEBUG) WeLogger.d(TAG, "matched row: snsId=$snsId, owner=$owner, createTime=$createTime")
+                if (DIAGNOSTICS_ENABLED) WeLogger.d(TAG, "matched row: snsId=$snsId, owner=$owner, createTime=$createTime")
             }
         }
         // Per-cycle semantics: only compare what appeared after the previous refresh.
         // Advance the watermark past everything this cycle saw (any owner), so the
         // next refresh compares only newer rows and the scan window never grows.
         KvStore.putLong(WATERMARK_KEY_PREFIX + account, maxCreateTime)
-        WeLogger.d(TAG, "scan: watermark ${watermarkSeconds}s -> ${maxCreateTime}s, rows=$scanned, posts=${posts.size}")
-        if (BuildConfig.DEBUG) {
+        if (DIAGNOSTICS_ENABLED) WeLogger.d(TAG, "scan: watermark ${watermarkSeconds}s -> ${maxCreateTime}s, rows=$scanned, posts=${posts.size}")
+        if (DIAGNOSTICS_ENABLED) {
             WeLogger.i(
                 TAG,
                 "scanAndNotify done: scanned=$scanned watermark=${watermarkSeconds}s->${maxCreateTime}s " +
@@ -600,7 +603,7 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
         val key = snsId.takeIf { it.isNotBlank() && it != "0" }
             ?: "${owner}|${createTime}"
         if (!notifiedIds.add(key)) {
-            if (BuildConfig.DEBUG) WeLogger.d(TAG, "recordNotified: duplicate key=$key")
+            if (DIAGNOSTICS_ENABLED) WeLogger.d(TAG, "recordNotified: duplicate key=$key")
             return false
         }
         val persisted = KvStore.getStringSetOrDef(NOTIFIED_KEY, emptySet())
@@ -610,8 +613,8 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
             KvStore.putStringSet(NOTIFIED_KEY, emptySet())
         }
         KvStore.putStringSet(NOTIFIED_KEY, persisted + key)
-        if (BuildConfig.DEBUG) {
-            WeLogger.d(TAG, "recordNotified: key=$key persisted=${persisted.size + 1} reset=$reset")
+        if (DIAGNOSTICS_ENABLED) {
+            if (DIAGNOSTICS_ENABLED) WeLogger.d(TAG, "recordNotified: key=$key persisted=${persisted.size + 1} reset=$reset")
         }
         return true
     }
@@ -784,23 +787,23 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
 
     private fun publish(posts: List<NewPost>) {
         val context = HostInfo.application
-        if (BuildConfig.DEBUG) {
-            WeLogger.i(
+        if (DIAGNOSTICS_ENABLED) {
+            if (DIAGNOSTICS_ENABLED) WeLogger.i(
                 TAG,
                 "publish enter: posts=${posts.size} process=${TargetProcesses.currentName} " +
                     "thread=${Thread.currentThread().name}"
             )
-            WeLogger.i(TAG, "publish context: ${ResourceDiagnostics.describeContext(context)}")
-            WeLogger.i(TAG, "publish injector: ${ResourcesInjector.debugDescribe(context.resources)}")
-            WeLogger.i(TAG, "publish probes: ${ResourceDiagnostics.probeNotificationStrings(context)}")
+            if (DIAGNOSTICS_ENABLED) WeLogger.i(TAG, "publish context: ${ResourceDiagnostics.describeContext(context)}")
+            if (DIAGNOSTICS_ENABLED) WeLogger.i(TAG, "publish injector: ${ResourcesInjector.debugDescribe(context.resources)}")
+            if (DIAGNOSTICS_ENABLED) WeLogger.i(TAG, "publish probes: ${ResourceDiagnostics.probeNotificationStrings(context)}")
         }
         if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) {
             WeLogger.w(TAG, "notifications disabled for WeChat; skipping Moments notification")
             return
         }
         val manager = context.getSystemService<NotificationManager>()!!
-        if (BuildConfig.DEBUG) {
-            WeLogger.i(
+        if (DIAGNOSTICS_ENABLED) {
+            if (DIAGNOSTICS_ENABLED) WeLogger.i(
                 TAG,
                 "publish manager: enabled=${NotificationManagerCompat.from(context).areNotificationsEnabled()}, " +
                     "channelBefore=${describeChannel(manager.getNotificationChannel(CHANNEL_ID))}, " +
@@ -819,12 +822,12 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
                     setSound(null, null)
                 },
             )
-            if (BuildConfig.DEBUG) WeLogger.i(TAG, "channel created: id=$CHANNEL_ID, name=${hostString(context, R.string.feature_moments_notify_name)}")
+            if (DIAGNOSTICS_ENABLED) WeLogger.i(TAG, "channel created: id=$CHANNEL_ID, name=${hostString(context, R.string.feature_moments_notify_name)}")
         }
         val names = posts.map { WeDatabaseApi.getDisplayName(it.owner) }
-        if (BuildConfig.DEBUG) {
+        if (DIAGNOSTICS_ENABLED) {
             names.forEachIndexed { index, name ->
-                WeLogger.d(TAG, "post[$index]=${posts[index].owner} -> displayName='$name'${if (name == posts[index].owner) " (raw id kept: rcontact lookup failed or empty)" else ""}")
+                if (DIAGNOSTICS_ENABLED) WeLogger.d(TAG, "post[$index]=${posts[index].owner} -> displayName='$name'${if (name == posts[index].owner) " (raw id kept: rcontact lookup failed or empty)" else ""}")
             }
         }
         // One line per matched post: `name：[tag] text`. Pure-text moments carry no tag; unknown
@@ -845,8 +848,8 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
         val uniqueNames = LinkedHashSet(names)
         val title = hostString(context, R.string.moments_notify_title_summary, uniqueNames.size, posts.size)
         val body = ellipsize(lines[0], BODY_MAX_LENGTH)
-        if (BuildConfig.DEBUG) {
-            WeLogger.i(
+        if (DIAGNOSTICS_ENABLED) {
+            if (DIAGNOSTICS_ENABLED) WeLogger.i(
                 TAG,
                 "publishing notification: title=${ResourceDiagnostics.stringInfo(title)}, " +
                     "body=${ResourceDiagnostics.stringInfo(body)}, posts=${posts.size}"
@@ -883,9 +886,9 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
         }
         val notificationId = System.nanoTime().toInt() and 0x3FFFFFFF
         val notification = builder.build()
-        if (BuildConfig.DEBUG) {
+        if (DIAGNOSTICS_ENABLED) {
             val extras = notification.extras
-            WeLogger.i(
+            if (DIAGNOSTICS_ENABLED) WeLogger.i(
                 TAG,
                 "notification built: id=$notificationId channel=${notification.channelId} " +
                     "icon=${notification.smallIcon} title=${ResourceDiagnostics.stringInfo(extras.getCharSequence(Notification.EXTRA_TITLE))} " +
@@ -897,9 +900,9 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
             )
         }
         manager.notify(notificationId, notification)
-        if (BuildConfig.DEBUG) {
+        if (DIAGNOSTICS_ENABLED) {
             val posted = runCatching { manager.activeNotifications.firstOrNull { it.id == notificationId } }.getOrNull()
-            WeLogger.i(
+            if (DIAGNOSTICS_ENABLED) WeLogger.i(
                 TAG,
                 "notification posted: " + if (posted == null) {
                     "not present in activeNotifications"
@@ -911,7 +914,7 @@ object MomentsNotify : ClickableFeature(), AutoRefresh.IRefreshListener,
                 }
             )
         }
-        WeLogger.i(TAG, "moments notification published for ${posts.size} post(s): ${posts.joinToString { it.owner }}")
+        WeLogger.i(TAG, "moments notification published for ${posts.size} post(s)")
     }
 
     private fun describeChannel(channel: NotificationChannel?): String {
