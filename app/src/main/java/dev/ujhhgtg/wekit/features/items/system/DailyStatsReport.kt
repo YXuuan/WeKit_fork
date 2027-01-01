@@ -72,7 +72,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
     override val noSwitchWidget = true
 
     private const val TAG = "DailyStatsReport"
-    private const val SCHEMA_VERSION = "2.4"
+    private const val SCHEMA_VERSION = "2.5"
     private const val REPORT_DIR = "reports"
     private const val STARTUP_CHECK_DELAY_SECONDS = 5L
     private const val DISPLAY_NAME_BATCH_SIZE = 400
@@ -142,6 +142,31 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
 
     /** Result of trying to produce one natural day's report. */
     private enum class GenerateOutcome { OK, EMPTY, DELIVERY_FAILED, FAILED }
+
+    /** Message types ignored when measuring single-chat reply latency / group speaking stats. */
+    private val REPLY_EXCLUDED_TYPES = setOf(
+        "system", "service", "friend_verify", "contact_recommend", "status", "recall", "moments",
+    )
+    private val GROUP_SPEAK_EXCLUDED_TYPES = REPLY_EXCLUDED_TYPES + "group_note"
+
+    private data class ReplyEvent(val ts: Long, val sent: Boolean)
+
+    private data class GroupMemberKey(val group: String, val member: String)
+
+    private class GroupMemberStat {
+        var count: Long = 0L
+        var chars: Long = 0L
+    }
+
+    private data class MessageQueryResult(
+        val records: JSONArray,
+        val replyStats: JSONArray,
+        val groupMembers: JSONArray,
+        val replySelfMedianSeconds: Double,
+        val replyOtherMedianSeconds: Double,
+        val replySelfSamples: Int,
+        val replyOtherSamples: Int,
+    )
 
     private val inFlight = AtomicBoolean(false)
     private val ioExecutor: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { runnable ->
@@ -484,7 +509,10 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
             "filter useWhitelist=$useWhitelist listSize=${filterList.size} excludedTotal=${excluded.size}"
         }
 
-        val messageRecords = queryMessageRecords(startEpoch, endEpoch, excluded)
+        val messageResult = queryMessageRecords(startEpoch, endEpoch, excluded)
+        val messageRecords = messageResult.records
+        val replyStats = messageResult.replyStats
+        val groupMembers = messageResult.groupMembers
         val contactChanges = queryContactChanges(startEpoch, endEpoch, excluded)
         val moments = queryMoments(startEpoch, endEpoch, excluded)
         if (skipEmpty && messageRecords.length() == 0 && contactChanges.length() == 0 && moments.length() == 0) {
@@ -495,13 +523,15 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
             return GenerateOutcome.EMPTY
         }
         val friendsTotal = queryFriendTotal()
-        val summaryObj = buildSummary(messageRecords, contactChanges, moments)
+        val summaryObj = buildSummary(messageRecords, contactChanges, moments, messageResult)
         summaryObj.put("friends_total", friendsTotal)
         payload.put("friends_total", friendsTotal)
         payload.put("summary", summaryObj)
         payload.put("message_records", messageRecords)
         payload.put("contact_changes", contactChanges)
         payload.put("moments", moments)
+        payload.put("reply_stats", replyStats)
+        payload.put("group_members", groupMembers)
 
         val delivery = JSONObject()
         val fileName = "wechat_stats_$dateText.json"
@@ -630,9 +660,10 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
 
     /**
      * A) One row per (conversation, local hour, direction, readable message type).
-     * Group member identities are intentionally not split out; the conversation wxid is kept plain.
+     * Also derives single-chat reply latency rows, per-group member speaking rows, transfer
+     * amounts and file sizes. No message body is exported; only parsed numeric aggregates.
      */
-    private fun queryMessageRecords(startEpoch: Long, endEpoch: Long, excluded: Set<String>): JSONArray {
+    private fun queryMessageRecords(startEpoch: Long, endEpoch: Long, excluded: Set<String>): MessageQueryResult {
         // WeChat builds may store message.createTime in seconds or milliseconds; match both.
         // Character count is measured in memory from plain text messages only (no content is exported).
         val rows = WeDatabaseApi.executeQuery(
@@ -640,13 +671,18 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
                 "CASE WHEN type = ? AND typeof(content) = 'text' THEN min(length(content), 10000) ELSE 0 END AS char_len, " +
                 "CASE WHEN type IN (?, ?, ?) THEN content ELSE '' END AS call_content, " +
                 "CASE WHEN type = ? THEN content ELSE '' END AS voice_content, " +
-                "CASE WHEN type IN (?, ?, ?) THEN lvbuffer ELSE NULL END AS call_lvbuffer " +
+                "CASE WHEN type IN (?, ?, ?) THEN lvbuffer ELSE NULL END AS call_lvbuffer, " +
+                "CASE WHEN type = ? THEN content ELSE '' END AS file_content, " +
+                "CASE WHEN type = ? THEN content ELSE '' END AS transfer_content, " +
+                "CASE WHEN talker LIKE '%@chatroom' THEN substr(content, 1, 160) ELSE '' END AS sender_head " +
                 "FROM message WHERE (createTime BETWEEN ? AND ?) OR (createTime BETWEEN ? AND ?)",
             arrayOf<Any>(
                 MessageType.TEXT.code,
                 MessageType.VOIP.code, MessageType.VOIP_NOTIFY.code, MessageType.VOIP_INVITE.code,
                 MessageType.VOICE.code,
                 MessageType.VOIP.code, MessageType.VOIP_NOTIFY.code, MessageType.VOIP_INVITE.code,
+                MessageType.FILE.code,
+                MessageType.TRANSFER.code,
                 startEpoch, endEpoch, startEpoch * 1000L, endEpoch * 1000L,
             ),
         )
@@ -663,6 +699,12 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         val keyToCallSeconds = LinkedHashMap<MessageKey, Long>()
         val keyToVoiceMs = LinkedHashMap<MessageKey, Long>()
         val keyToStickers = LinkedHashMap<MessageKey, Long>()
+        val keyToTransferCents = LinkedHashMap<MessageKey, Long>()
+        val keyToTransferMax = LinkedHashMap<MessageKey, Long>()
+        val keyToFileBytes = LinkedHashMap<MessageKey, Long>()
+        val replyEvents = HashMap<String, ArrayList<ReplyEvent>>()
+        val groupMemberStats = HashMap<GroupMemberKey, GroupMemberStat>()
+        val selfWxId = runCatching { WeApi.selfWxId }.getOrNull().orEmpty()
         val talkers = HashSet<String>()
         // Classification tags (exported as data so WPS can apply persistent filtering itself).
         val foldedSet = queryWxIds(
@@ -681,6 +723,10 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
             "SELECT username FROM rcontact WHERE encryptUsername != '' AND verifyFlag = 0",
             emptyArray(), "friends",
         )
+        val kindCache = HashMap<String, String>()
+        fun kindOf(wxid: String): String = kindCache.getOrPut(wxid) {
+            chatKindOf(wxid, officialSet, serviceSet, friendSet)
+        }
         var filteredRows = 0
 
         for (row in rows) {
@@ -711,9 +757,89 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
             if (callSeconds > 0L) keyToCallSeconds[key] = (keyToCallSeconds[key] ?: 0L) + callSeconds
             val voiceMs = parseVoiceDurationMs(rowStr(row, "voice_content"))
             if (voiceMs > 0L) keyToVoiceMs[key] = (keyToVoiceMs[key] ?: 0L) + voiceMs
+            if (messageType == "transfer") {
+                val cents = parseTransferCents(rowStr(row, "transfer_content"))
+                if (cents > 0L) {
+                    keyToTransferCents[key] = (keyToTransferCents[key] ?: 0L) + cents
+                    val prevMax = keyToTransferMax[key] ?: 0L
+                    if (cents > prevMax) keyToTransferMax[key] = cents
+                }
+            } else if (messageType == "file") {
+                val bytes = parseFileSizeBytes(rowStr(row, "file_content"))
+                if (bytes > 0L) keyToFileBytes[key] = (keyToFileBytes[key] ?: 0L) + bytes
+            }
+            if (messageType !in REPLY_EXCLUDED_TYPES && created > 0L && kindOf(talker) == "single") {
+                replyEvents.getOrPut(talker) { ArrayList() }.add(ReplyEvent(created, direction == "sent"))
+            }
+            if (talker.isGroupChatWxId && messageType !in GROUP_SPEAK_EXCLUDED_TYPES) {
+                val member = if (direction == "sent") selfWxId else parseGroupSender(rowStr(row, "sender_head"))
+                if (member.isNotEmpty()) {
+                    val gmKey = GroupMemberKey(talker, member)
+                    val stat = groupMemberStats.getOrPut(gmKey) { GroupMemberStat() }
+                    stat.count += 1L
+                    if (charLen > 0L) stat.chars += charLen
+                }
+            }
         }
 
-        val displayNames = loadDisplayNames(talkers)
+        val memberIds = groupMemberStats.keys.mapTo(HashSet()) { it.member }
+        val displayNames = loadDisplayNames(talkers + memberIds)
+
+        // Single-chat reply latency: adjacent opposite-direction message pairs within the day.
+        val allSelfGaps = ArrayList<Long>()
+        val allOtherGaps = ArrayList<Long>()
+        val replyArray = JSONArray()
+        for ((wxid, events) in replyEvents) {
+            val selfGaps = ArrayList<Long>()
+            val otherGaps = ArrayList<Long>()
+            var prevSent: Boolean? = null
+            var prevTs = 0L
+            for (event in events.sortedBy { it.ts }) {
+                val prev = prevSent
+                if (prev != null) {
+                    val gap = event.ts - prevTs
+                    if (gap >= 0L && event.sent != prev) {
+                        if (event.sent) selfGaps.add(gap) else otherGaps.add(gap)
+                    }
+                }
+                prevTs = event.ts
+                prevSent = event.sent
+            }
+            if (selfGaps.isEmpty() && otherGaps.isEmpty()) continue
+            allSelfGaps.addAll(selfGaps)
+            allOtherGaps.addAll(otherGaps)
+            if (selfGaps.size + otherGaps.size >= 2) {
+                val obj = JSONObject()
+                obj.put("wxid", wxid)
+                obj.put("display_name", displayNames[wxid] ?: wxid)
+                obj.put("self_samples", selfGaps.size)
+                obj.put("other_samples", otherGaps.size)
+                obj.put("self_median_seconds", medianRounded(selfGaps))
+                obj.put("other_median_seconds", medianRounded(otherGaps))
+                replyArray.put(obj)
+            }
+        }
+
+        // Group member speaking rows (message counts / text chars per member per group per day).
+        val groupArray = JSONArray()
+        val selfDisplayName = if (selfWxId.isNotEmpty() && groupMemberStats.keys.any { it.member == selfWxId }) {
+            runCatching { resolveSelfNickname() }.getOrDefault("").ifEmpty { selfWxId }
+        } else ""
+        for (gmKey in groupMemberStats.keys.sortedWith(compareBy<GroupMemberKey>({ it.group }, { it.member }))) {
+            val stat = groupMemberStats[gmKey] ?: continue
+            val isSelf = selfWxId.isNotEmpty() && gmKey.member == selfWxId
+            val memberName = displayNames[gmKey.member]?.takeIf { it.isNotEmpty() && it != gmKey.member }
+                ?: if (isSelf) selfDisplayName else gmKey.member
+            val obj = JSONObject()
+            obj.put("group_wxid", gmKey.group)
+            obj.put("group_name", displayNames[gmKey.group] ?: gmKey.group)
+            obj.put("member_wxid", gmKey.member)
+            obj.put("member_name", memberName)
+            obj.put("direction", if (isSelf) "sent" else "received")
+            obj.put("message_count", stat.count)
+            obj.put("char_count", stat.chars)
+            groupArray.put(obj)
+        }
         val sorted = keyToCount.entries.sortedWith(
             compareBy<MutableMap.MutableEntry<MessageKey, Long>> { it.key.wxid }
                 .thenBy { it.key.hour }
@@ -737,6 +863,9 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
             keyToStickers[key]?.takeIf { it > 0L }?.let { obj.put("sticker_count", it) }
             keyToVoiceMs[key]?.takeIf { it > 0L }?.let { obj.put("voice_duration_ms", it) }
             keyToCallSeconds[key]?.takeIf { it > 0L }?.let { obj.put("call_duration_seconds", it) }
+            keyToTransferCents[key]?.takeIf { it > 0L }?.let { obj.put("transfer_amount_cents", it) }
+            keyToTransferMax[key]?.takeIf { it > 0L }?.let { obj.put("transfer_max_cents", it) }
+            keyToFileBytes[key]?.takeIf { it > 0L }?.let { obj.put("file_size_bytes", it) }
             obj.put("is_folded", key.wxid in foldedSet)
             obj.put("is_friend", key.wxid in friendSet)
             obj.put("chat_kind", chatKindOf(key.wxid, officialSet, serviceSet, friendSet))
@@ -777,7 +906,15 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
             }.distinct()
             "message debug content tag signatures=$signatures"
         }
-        return array
+        return MessageQueryResult(
+            records = array,
+            replyStats = replyArray,
+            groupMembers = groupArray,
+            replySelfMedianSeconds = medianRounded(allSelfGaps),
+            replyOtherMedianSeconds = medianRounded(allOtherGaps),
+            replySelfSamples = allSelfGaps.size,
+            replyOtherSamples = allOtherGaps.size,
+        )
     }
 
     /** B) Newly added real friends whose rcontact.createTime falls in the report day. */
@@ -1107,6 +1244,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         messageRecords: JSONArray,
         contactChanges: JSONArray,
         moments: JSONArray,
+        messageResult: MessageQueryResult,
     ): JSONObject {
         var total = 0L
         var sent = 0L
@@ -1133,6 +1271,12 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         var textMessages = 0L
         var textChars = 0L
         var momentsPosts = 0L
+        var transferCount = 0L
+        var transferAmountCents = 0L
+        var transferSentCents = 0L
+        var transferReceivedCents = 0L
+        var transferMaxCents = 0L
+        var fileTotalBytes = 0L
         var peakHour = 0
         var peakHourCount = 0L
         val hourCounts = HashMap<Int, Long>()
@@ -1164,6 +1308,15 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
             val type = obj.optString("message_type")
             typeCounts[type] = (typeCounts[type] ?: 0L) + count
             if (type == "voip") voip += count
+            if (type == "transfer") {
+                transferCount += count
+                val cents = obj.optLong("transfer_amount_cents", 0L)
+                transferAmountCents += cents
+                if (direction == "sent") transferSentCents += cents else transferReceivedCents += cents
+                val maxCents = obj.optLong("transfer_max_cents", 0L)
+                if (maxCents > transferMaxCents) transferMaxCents = maxCents
+            }
+            fileTotalBytes += obj.optLong("file_size_bytes", 0L)
             if (type == "text") {
                 textMessages += count
                 textChars += chars
@@ -1228,6 +1381,16 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         summary.put("moments_posts", momentsPosts)
         summary.put("moments_authors", momentAuthors.size)
         summary.put("peak_hour", peakHour)
+        summary.put("transfer_count", transferCount)
+        summary.put("transfer_amount_cents", transferAmountCents)
+        summary.put("transfer_sent_cents", transferSentCents)
+        summary.put("transfer_received_cents", transferReceivedCents)
+        summary.put("transfer_max_single_cents", transferMaxCents)
+        summary.put("file_total_bytes", fileTotalBytes)
+        summary.put("reply_self_median_seconds", messageResult.replySelfMedianSeconds)
+        summary.put("reply_other_median_seconds", messageResult.replyOtherMedianSeconds)
+        summary.put("reply_self_samples", messageResult.replySelfSamples)
+        summary.put("reply_other_samples", messageResult.replyOtherSamples)
         val typeObj = JSONObject()
         for ((type, count) in typeCounts.toSortedMap()) typeObj.put(type, count)
         summary.put("message_type_counts", typeObj)
@@ -1277,6 +1440,64 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
     }
 
     private fun rowInt(row: Map<String, Any?>, key: String): Int = rowLong(row, key).toInt()
+
+    /**
+     * Reads transfer amount in cents from WeChat transfer XML (`wcpayinfo.feedesc`, fallback
+     * `total_fee`). Only the numeric amount is read; no XML is exported.
+     */
+    private fun parseTransferCents(content: String): Long {
+        if (content.isEmpty()) return 0L
+        val feedesc = Regex("<feedesc>(.*?)</feedesc>", RegexOption.DOT_MATCHES_ALL)
+            .find(content)?.groupValues?.get(1).orEmpty()
+        if (feedesc.isNotEmpty()) {
+            val cents = parseMoneyCents(feedesc)
+            if (cents > 0L) return cents
+        }
+        return Regex("<total_fee>\\s*(\\d{1,15})\\s*</total_fee>")
+            .find(content)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+    }
+
+    /** Parses a money string such as `￥1,234.50` / `¥0.01` into cents. */
+    private fun parseMoneyCents(raw: String): Long {
+        val cleaned = raw.replace("<![CDATA[", "").replace("]]>", "").trim()
+        val token = Regex("(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d{1,2})?")
+            .find(cleaned)?.value?.replace(",", "") ?: return 0L
+        val parts = token.split('.')
+        val yuan = parts.getOrNull(0)?.toLongOrNull() ?: 0L
+        val cents = parts.getOrNull(1)?.padEnd(2, '0')?.take(2)?.toLongOrNull() ?: 0L
+        return yuan * 100L + cents
+    }
+
+    /** File message XML `appattach.totallen` in bytes. */
+    private fun parseFileSizeBytes(content: String): Long {
+        if (content.isEmpty() || !content.contains("totallen")) return 0L
+        val raw = Regex("<totallen>\\s*(\\d{1,15})\\s*</totallen>").find(content)?.groupValues?.get(1)
+            ?: Regex("totallen\\s*=\\s*\"(\\d{1,15})\"").find(content)?.groupValues?.get(1)
+            ?: return 0L
+        return raw.toLongOrNull() ?: 0L
+    }
+
+    /**
+     * Group received messages store the sender wxid as a `wxid:\n` prefix in `content`.
+     * `head` is the first SQL characters of content; returns "" when no usable prefix exists.
+     */
+    private fun parseGroupSender(head: String): String {
+        if (head.isEmpty()) return ""
+        val match = Regex("^([A-Za-z0-9_@.\\-]{1,80}):\\r?\\n").find(head) ?: return ""
+        return match.groupValues[1]
+    }
+
+    private fun medianRounded(values: List<Long>): Double {
+        if (values.isEmpty()) return 0.0
+        val sorted = values.sorted()
+        val n = sorted.size
+        val median = if (n % 2 == 1) {
+            sorted[n / 2].toDouble()
+        } else {
+            (sorted[n / 2 - 1] + sorted[n / 2]) / 2.0
+        }
+        return Math.round(median * 10.0) / 10.0
+    }
 
     /**
      * WeChat voice/video call bubbles (type 50) put the real elapsed time in the
