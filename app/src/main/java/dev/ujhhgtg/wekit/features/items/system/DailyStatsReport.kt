@@ -79,7 +79,9 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
     private const val MAX_BACKFILL_DAYS = 7
     private const val RETRY_INTERVAL_MS = 10L * 60L * 1000L
     private const val MAX_RETRY_ATTEMPTS = 12
-    private const val HISTORY_STEP_DELAY_MS = 1_500L
+    private const val HISTORY_STEP_DELAY_MS = 2_500L
+    private const val HISTORY_RETRY_BASE_MS = 4_000L
+    private const val HISTORY_RETRY_MAX_MS = 30_000L
     private const val HISTORY_TICK_SECONDS = 60L
     private val WEEKDAY_LABELS = arrayOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 
@@ -107,6 +109,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
     private var retryAttempts by prefOption("daily_stats_retry_attempts", 0)
     private var historyCursor by prefOption("daily_stats_history_cursor", "")
     private var historyEnd by prefOption("daily_stats_history_end", "")
+    private var undeliveredReports by prefOption("daily_stats_undelivered_reports", emptySet<String>())
 
     @Volatile
     private var cachedLastCompletedDate: String = ""
@@ -117,6 +120,18 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
     @Volatile
     private var lastRetryAttemptMs: Long = 0L
 
+    @Volatile
+    private var cachedUndelivered: Set<String> = emptySet()
+
+    @Volatile
+    private var lastDeliveryFailed: Boolean = false
+
+    @Volatile
+    private var historyRetryCount: Int = 0
+
+    @Volatile
+    private var nextHistoryAttemptMs: Long = 0L
+
     private val inFlight = AtomicBoolean(false)
     private val ioExecutor: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { runnable ->
         Thread(runnable, "wekit-daily-stats").apply { isDaemon = true }
@@ -126,6 +141,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         ensureLegacyMigration()
         cachedLastCompletedDate = lastCompletedDate
         cachedPendingDelivery = pendingDelivery
+        cachedUndelivered = undeliveredReports
         WeDatabaseListenerApi.addListener(this)
         debugLog { "onEnable lastCompleted=$lastCompletedDate lastReport=$lastReportDate pending=$pendingDelivery enabled=$reportEnabled" }
         ioExecutor.schedule({ maybeGenerate() }, STARTUP_CHECK_DELAY_SECONDS, TimeUnit.SECONDS)
@@ -157,24 +173,41 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
             appendStatus(end, "history", "complete")
             return
         }
+        if (System.currentTimeMillis() < nextHistoryAttemptMs) return
         if (!inFlight.compareAndSet(false, true)) return
         ioExecutor.execute {
             runQuietly {
                 val ok = generateForDate(date, force = true)
-                if (ok) {
+                if (ok && !lastDeliveryFailed) {
+                    historyRetryCount = 0
+                    nextHistoryAttemptMs = 0L
                     val next = date.plusDays(1)
                     historyCursor = if (next.isAfter(endDate)) "" else next.toString()
                     if (historyCursor.isEmpty()) {
                         historyEnd = ""
                         appendStatus(next.toString(), "history", "complete")
                     } else {
+                        nextHistoryAttemptMs = System.currentTimeMillis() + HISTORY_STEP_DELAY_MS
                         ioExecutor.schedule(
                             { runQuietly { historyTick() } },
                             HISTORY_STEP_DELAY_MS, TimeUnit.MILLISECONDS,
                         )
                     }
                 } else {
-                    appendStatus(date.toString(), "history", "step_failed_will_retry")
+                    // Delivery failed (e.g. WPS rate limit) or write failed: keep the cursor on
+                    // the same day and retry with exponential backoff; never skip a day.
+                    historyRetryCount += 1
+                    val exp = (historyRetryCount - 1).coerceIn(0, 4)
+                    val delay = minOf(HISTORY_RETRY_MAX_MS, HISTORY_RETRY_BASE_MS shl exp)
+                    nextHistoryAttemptMs = System.currentTimeMillis() + delay
+                    appendStatus(
+                        date.toString(), "history",
+                        "retry#$historyRetryCount in ${delay}ms reason=${if (lastDeliveryFailed) "delivery_failed" else "write_failed"}",
+                    )
+                    ioExecutor.schedule(
+                        { runQuietly { historyTick() } },
+                        delay, TimeUnit.MILLISECONDS,
+                    )
                 }
             }
         }
@@ -309,6 +342,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
     /** @return true when the report file was written successfully. */
     private fun generateForDate(date: LocalDate, force: Boolean): Boolean {
         val dateText = date.toString()
+        lastDeliveryFailed = false
         debugLog { "generateForDate date=$dateText force=$force dbReady=${WeDatabaseApi.isReady} webhookEnabled=$webhookEnabled momentsActive=${WeMomentsApi.isActive}" }
         if (!WeDatabaseApi.isReady) {
             appendStatus(dateText, "skip", "database_not_ready")
@@ -365,6 +399,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
 
         val postResult = if (submit) postWebhook(url, payload.toString(2)) else null
         val delivered = postResult?.success == true
+        lastDeliveryFailed = submit && !delivered
         webhook.put("status", when {
             !submit && !hasUrl -> "invalid_url"
             !submit -> "disabled"
@@ -380,7 +415,16 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
             tmp.writeText(jsonText, Charsets.UTF_8)
             tmp.moveReplacing(dir / fileName)
         }.isFailure.not()
-        if (written && delivered) pruneOldReports()
+        if (written) {
+            if (delivered) {
+                cachedUndelivered = cachedUndelivered - fileName
+                undeliveredReports = cachedUndelivered
+                pruneOldReports()
+            } else if (submit) {
+                cachedUndelivered = cachedUndelivered + fileName
+                undeliveredReports = cachedUndelivered
+            }
+        }
         debugLog { "report=$fileName bytes=${jsonText.length} written=$written delivered=$delivered" }
 
         if (!written) {
@@ -408,21 +452,26 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
     }
 
     private fun retryIfPending() {
-        val pending = cachedPendingDelivery.ifEmpty { pendingDelivery }
-        if (pending.isEmpty()) return
         val url = webhookUrl.trim()
         if (!webhookEnabled || !isValidWebhookUrl(url)) {
-            appendStatus(pending, "retry", "webhook_disabled")
+            val any = cachedPendingDelivery.ifEmpty { pendingDelivery }.ifEmpty { cachedUndelivered.firstOrNull().orEmpty() }
+            if (any.isNotEmpty()) appendStatus(any, "retry", "webhook_disabled")
             return
         }
-        retryDelivery(pending)
+        val target = cachedPendingDelivery.ifEmpty { pendingDelivery }.ifEmpty {
+            cachedUndelivered.sorted().firstOrNull().orEmpty()
+        }
+        if (target.isEmpty()) return
+        retryDelivery(target)
     }
 
     private fun retryDelivery(fileName: String) {
         val file = reportsDir() / fileName
         if (!file.isRegularFile()) {
-            cachedPendingDelivery = ""
-            pendingDelivery = ""
+            if (cachedPendingDelivery == fileName) cachedPendingDelivery = ""
+            if (pendingDelivery == fileName) pendingDelivery = ""
+            cachedUndelivered = cachedUndelivered - fileName
+            undeliveredReports = cachedUndelivered
             retryAttempts = 0
             appendStatus(fileName, "retry", "file_missing")
             return
@@ -433,21 +482,26 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
             return
         }
         val result = postWebhook(url, file.readText(Charsets.UTF_8))
-        val detail = if (result.success) "success_local_removed" else "failed_http=${result.httpCode} ${result.message}".trim()
+        val detail = if (result.success) "success" else "failed_http=${result.httpCode} ${result.message}".trim()
         appendStatus(fileName, "retry", detail)
         if (result.success) {
-            cachedPendingDelivery = ""
-            pendingDelivery = ""
+            if (cachedPendingDelivery == fileName) cachedPendingDelivery = ""
+            if (pendingDelivery == fileName) pendingDelivery = ""
+            cachedUndelivered = cachedUndelivered - fileName
+            undeliveredReports = cachedUndelivered
             retryAttempts = 0
             pruneOldReports()
+            // Keep draining the undelivered backlog with the same pacing as history generation.
+            if (cachedUndelivered.isNotEmpty()) {
+                ioExecutor.schedule(
+                    { if (inFlight.compareAndSet(false, true)) ioExecutor.execute { runQuietly { retryIfPending() } } },
+                    HISTORY_STEP_DELAY_MS, TimeUnit.MILLISECONDS,
+                )
+            }
         } else {
             retryAttempts += 1
-            if (retryAttempts >= MAX_RETRY_ATTEMPTS) {
-                cachedPendingDelivery = ""
-                pendingDelivery = ""
-                retryAttempts = 0
-                appendStatus(fileName, "retry", "retry_exhausted_local_kept")
-            }
+            // Keep the undelivered file protected from pruning; the next periodic tick retries again.
+            appendStatus(fileName, "retry", "pending_kept attempts=$retryAttempts")
         }
     }
 
@@ -799,10 +853,11 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
     private fun pruneOldReports(keepDays: Long = 3) {
         val cutoff = LocalDate.now(REPORT_ZONE).minusDays(keepDays - 1)
         val pending = cachedPendingDelivery.ifEmpty { pendingDelivery }
+        val keep = cachedUndelivered
         val dir = reportsDir().toFile()
         dir.listFiles()?.forEach { f ->
             if (!f.isFile || !f.name.startsWith("wechat_stats_") || !f.name.endsWith(".json")) return@forEach
-            if (f.name == pending) return@forEach
+            if (f.name == pending || f.name in keep) return@forEach
             val date = runCatching {
                 LocalDate.parse(f.name.removePrefix("wechat_stats_").removeSuffix(".json"))
             }.getOrNull() ?: return@forEach
