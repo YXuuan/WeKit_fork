@@ -166,6 +166,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         val replyOtherMedianSeconds: Double,
         val replySelfSamples: Int,
         val replyOtherSamples: Int,
+        val foldedChats: List<String>,
     )
 
     private val inFlight = AtomicBoolean(false)
@@ -532,6 +533,9 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         payload.put("moments", moments)
         payload.put("reply_stats", replyStats)
         payload.put("group_members", groupMembers)
+        val foldedChatsArray = JSONArray()
+        messageResult.foldedChats.forEach { foldedChatsArray.put(it) }
+        payload.put("folded_chats", foldedChatsArray)
 
         val delivery = JSONObject()
         val fileName = "wechat_stats_$dateText.json"
@@ -816,6 +820,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
                 obj.put("other_samples", otherGaps.size)
                 obj.put("self_median_seconds", medianRounded(selfGaps))
                 obj.put("other_median_seconds", medianRounded(otherGaps))
+                obj.put("is_folded", wxid in foldedSet)
                 replyArray.put(obj)
             }
         }
@@ -838,6 +843,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
             obj.put("direction", if (isSelf) "sent" else "received")
             obj.put("message_count", stat.count)
             obj.put("char_count", stat.chars)
+            obj.put("is_folded", gmKey.group in foldedSet)
             groupArray.put(obj)
         }
         val sorted = keyToCount.entries.sortedWith(
@@ -914,6 +920,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
             replyOtherMedianSeconds = medianRounded(allOtherGaps),
             replySelfSamples = allSelfGaps.size,
             replyOtherSamples = allOtherGaps.size,
+            foldedChats = foldedSet.sorted(),
         )
     }
 
