@@ -4082,9 +4082,9 @@
     <string name="daily_stats_report_nickname">上報暱稱</string>
     <string name="daily_stats_report_nickname_hint">預設讀取微信資料暱稱；若暱稱空白字元可手動指定</string>
     <string name="daily_stats_generate_history">產生歷史資料</string>
-    <string name="daily_stats_generate_history_summary">依日期範圍產生歷史資料；啟用 Webhook 時自動上報，未啟用則僅保留本機</string>
+    <string name="daily_stats_generate_history_summary">依日期範圍產生歷史資料；無資料的日期自動略過；啟用 Webhook 時自動上報，未啟用則僅保留本機</string>
     <string name="daily_stats_generate_history_start">起始日期</string>
-    <string name="daily_stats_generate_history_start_hint">yyyy-MM-dd，留空則自動取最早訊息日期</string>
+    <string name="daily_stats_generate_history_start_hint">yyyy-MM-dd，留空則自動取最早資料日期</string>
     <string name="daily_stats_generate_history_end">截止日期</string>
     <string name="daily_stats_generate_history_end_hint">yyyy-MM-dd，預設昨天</string>
     <string name="daily_stats_generate_history_confirm">產生</string>

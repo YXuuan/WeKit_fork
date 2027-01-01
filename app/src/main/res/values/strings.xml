@@ -4092,9 +4092,9 @@
     <string name="daily_stats_report_nickname">Report nickname</string>
     <string name="daily_stats_report_nickname_hint">Defaults to WeChat profile nickname; set manually if it is blank</string>
     <string name="daily_stats_generate_history">Generate history data</string>
-    <string name="daily_stats_generate_history_summary">Generate local JSON by date range; auto-upload when webhook is enabled, otherwise keep locally</string>
+    <string name="daily_stats_generate_history_summary">Generate local JSON by date range; days with no data are skipped automatically; auto-upload when webhook is enabled, otherwise keep locally</string>
     <string name="daily_stats_generate_history_start">Start date</string>
-    <string name="daily_stats_generate_history_start_hint">yyyy-MM-dd; blank = earliest message</string>
+    <string name="daily_stats_generate_history_start_hint">yyyy-MM-dd; blank = earliest data day</string>
     <string name="daily_stats_generate_history_end">End date</string>
     <string name="daily_stats_generate_history_end_hint">yyyy-MM-dd; defaults to yesterday</string>
     <string name="daily_stats_generate_history_confirm">Generate</string>

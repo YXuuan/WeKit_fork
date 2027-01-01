@@ -4105,9 +4105,9 @@
     <string name="daily_stats_report_nickname">上报昵称</string>
     <string name="daily_stats_report_nickname_hint">默认读取微信资料昵称；若昵称为空白字符可手动指定</string>
     <string name="daily_stats_generate_history">生成历史数据</string>
-    <string name="daily_stats_generate_history_summary">按日期范围生成历史数据；启用 Webhook 时自动上报，未启用则仅保留本地</string>
+    <string name="daily_stats_generate_history_summary">按日期范围生成历史数据；空数据的日期自动跳过；启用 Webhook 时自动上报，未启用则仅保留本地</string>
     <string name="daily_stats_generate_history_start">起始日期</string>
-    <string name="daily_stats_generate_history_start_hint">yyyy-MM-dd，留空则自动取最早消息日期</string>
+    <string name="daily_stats_generate_history_start_hint">yyyy-MM-dd，留空则自动取最早数据日期</string>
     <string name="daily_stats_generate_history_end">截止日期</string>
     <string name="daily_stats_generate_history_end_hint">yyyy-MM-dd，默认昨天</string>
     <string name="daily_stats_generate_history_confirm">生成</string>

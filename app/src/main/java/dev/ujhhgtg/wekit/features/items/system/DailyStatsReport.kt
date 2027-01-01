@@ -135,7 +135,13 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
     private var historyRetryCount: Int = 0
 
     @Volatile
+    private var historyEmptyRun: Int = 0
+
+    @Volatile
     private var nextHistoryAttemptMs: Long = 0L
+
+    /** Result of trying to produce one natural day's report. */
+    private enum class GenerateOutcome { OK, EMPTY, DELIVERY_FAILED, FAILED }
 
     private val inFlight = AtomicBoolean(false)
     private val ioExecutor: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { runnable ->
@@ -181,59 +187,121 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         if (System.currentTimeMillis() < nextHistoryAttemptMs) return
         if (!inFlight.compareAndSet(false, true)) return
         ioExecutor.execute {
+            var continueImmediately = false
             runQuietly {
-                val ok = generateForDate(date, force = true)
-                if (ok && !lastDeliveryFailed) {
-                    historyRetryCount = 0
-                    nextHistoryAttemptMs = 0L
-                    val next = date.plusDays(1)
-                    historyCursor = if (next.isAfter(endDate)) "" else next.toString()
-                    if (historyCursor.isEmpty()) {
-                        historyEnd = ""
-                        appendStatus(next.toString(), "history", "complete")
-                    } else {
-                        nextHistoryAttemptMs = System.currentTimeMillis() + historyStepDelayMs()
-                        ioExecutor.schedule(
-                            { runQuietly { historyTick() } },
-                            historyStepDelayMs(), TimeUnit.MILLISECONDS,
-                        )
-                    }
-                } else {
-                    // Delivery failed (e.g. WPS rate limit) or write failed: keep the cursor on
-                    // the same day and retry with exponential backoff; never skip a day.
-                    historyRetryCount += 1
-                    val exp = (historyRetryCount - 1).coerceIn(0, 4)
-                    val delay = minOf(HISTORY_RETRY_MAX_MS, HISTORY_RETRY_BASE_MS shl exp)
-                    nextHistoryAttemptMs = System.currentTimeMillis() + delay
-                    appendStatus(
-                        date.toString(), "history",
-                        "retry#$historyRetryCount in ${delay}ms reason=${if (lastDeliveryFailed) "delivery_failed" else "write_failed"}",
-                    )
-                    ioExecutor.schedule(
-                        { runQuietly { historyTick() } },
-                        delay, TimeUnit.MILLISECONDS,
-                    )
-                }
+                continueImmediately = historyStep(date, endDate)
+            }
+            if (continueImmediately) {
+                // Runs after runQuietly released inFlight; single-thread executor guarantees order.
+                ioExecutor.execute { runQuietly { historyTick() } }
             }
         }
     }
 
-    /** Queues a history backfill for [startText]..[endText] (yyyy-MM-dd); blank start = earliest message. */
+    /**
+     * Processes one queued history day.
+     *
+     * Empty days (no messages, friend adds or Moments after filtering) are skipped without
+     * writing a local report or calling the webhook, and the cursor advances immediately
+     * without the per-day upload interval. This keeps an early start date (e.g. account
+     * opening year) from queueing thousands of empty days / uploads.
+     *
+     * @return true when the next day should be processed right away (empty-day skip).
+     */
+    private fun historyStep(date: LocalDate, endDate: LocalDate): Boolean =
+        when (generateForDate(date, force = true, skipEmpty = true)) {
+            GenerateOutcome.OK -> {
+                if (historyEmptyRun > 0) {
+                    WeLogger.i(TAG, "[$date] history resume_after_empty=$historyEmptyRun")
+                    historyEmptyRun = 0
+                }
+                historyRetryCount = 0
+                nextHistoryAttemptMs = 0L
+                val next = date.plusDays(1)
+                historyCursor = if (next.isAfter(endDate)) "" else next.toString()
+                if (historyCursor.isEmpty()) {
+                    historyEnd = ""
+                    appendStatus(next.toString(), "history", "complete")
+                } else {
+                    nextHistoryAttemptMs = System.currentTimeMillis() + historyStepDelayMs()
+                    ioExecutor.schedule(
+                        { runQuietly { historyTick() } },
+                        historyStepDelayMs(), TimeUnit.MILLISECONDS,
+                    )
+                }
+                false
+            }
+            GenerateOutcome.EMPTY -> {
+                historyRetryCount = 0
+                nextHistoryAttemptMs = 0L
+                historyEmptyRun += 1
+                val next = date.plusDays(1)
+                if (next.isAfter(endDate)) {
+                    val skipped = historyEmptyRun
+                    historyEmptyRun = 0
+                    historyCursor = ""
+                    historyEnd = ""
+                    appendStatus(next.toString(), "history", "complete skipped_empty=$skipped")
+                    false
+                } else {
+                    historyCursor = next.toString()
+                    if (historyEmptyRun == 1 || historyEmptyRun % 500 == 0) {
+                        appendStatus(date.toString(), "history", "skip_empty_run=$historyEmptyRun")
+                    }
+                    true
+                }
+            }
+            GenerateOutcome.DELIVERY_FAILED, GenerateOutcome.FAILED -> {
+                // Delivery failed (e.g. WPS rate limit) or write failed: keep the cursor on
+                // the same day and retry with exponential backoff; never skip a real data day.
+                historyRetryCount += 1
+                val exp = (historyRetryCount - 1).coerceIn(0, 4)
+                val delay = minOf(HISTORY_RETRY_MAX_MS, HISTORY_RETRY_BASE_MS shl exp)
+                nextHistoryAttemptMs = System.currentTimeMillis() + delay
+                appendStatus(
+                    date.toString(), "history",
+                    "retry#$historyRetryCount in ${delay}ms reason=${if (lastDeliveryFailed) "delivery_failed" else "write_failed"}",
+                )
+                ioExecutor.schedule(
+                    { runQuietly { historyTick() } },
+                    delay, TimeUnit.MILLISECONDS,
+                )
+                false
+            }
+        }
+
+    /** Queues a history backfill for [startText]..[endText] (yyyy-MM-dd); blank start = earliest data day. */
     fun startHistoryBackfill(startText: String, endText: String): Boolean {
         val endDate = runCatching { LocalDate.parse(endText.trim()) }.getOrNull()
         if (endDate == null) {
             appendStatus(endText, "history", "invalid_end_date")
             return false
         }
-        val startDate = if (startText.isBlank()) earliestMessageDate() else {
+        val earliest = earliestDataDate()
+        val requestedStart = if (startText.isBlank()) earliest else {
             runCatching { LocalDate.parse(startText.trim()) }.getOrNull()
         }
-        if (startDate == null || startDate.isAfter(endDate)) {
+        if (requestedStart == null || requestedStart.isAfter(endDate)) {
             appendStatus(startText, "history", "invalid_start_date")
             return false
         }
+        var startDate = requestedStart
+        // Clamp an early start (e.g. account-opening year) to the first day that actually has
+        // data; empty days inside the active range are skipped one by one in historyStep().
+        if (earliest != null && startDate.isBefore(earliest)) {
+            val skippedDays = java.time.temporal.ChronoUnit.DAYS.between(startDate, earliest)
+            appendStatus(startDate.toString(), "history", "skip_empty_days=$skippedDays until=$earliest")
+            startDate = earliest
+        }
+        if (startDate.isAfter(endDate)) {
+            historyCursor = ""
+            historyEnd = ""
+            appendStatus(endDate.toString(), "history", "complete no_data_in_range")
+            return true
+        }
         historyCursor = startDate.toString()
         historyEnd = endDate.toString()
+        historyEmptyRun = 0
         appendStatus(startDate.toString(), "history", "queued_end=$endDate")
         ioExecutor.execute { runQuietly { historyTick() } }
         return true
@@ -246,15 +314,46 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
     private fun historyStepDelayMs(): Long =
         historyIntervalSeconds.coerceIn(MIN_HISTORY_INTERVAL_SECONDS, MAX_HISTORY_INTERVAL_SECONDS).toLong() * 1000L
 
-    private fun earliestMessageDate(): LocalDate? {
+    /**
+     * Earliest date that can contribute any record (messages, friend adds or Moments).
+     * Used to clamp a very early start date before the day-by-day history loop starts.
+     */
+    private fun earliestDataDate(): LocalDate? {
         if (!WeDatabaseApi.isReady) return null
-        val raw = runCatching {
-            WeDatabaseApi.executeQuery("SELECT MIN(createTime) AS min_time FROM message", emptyArray())
-                .firstOrNull()?.let { rowLong(it, "min_time") } ?: 0L
-        }.getOrNull() ?: 0L
-        if (raw <= 0L) return null
-        val seconds = if (raw > 100_000_000_000L) raw / 1000L else raw
-        return java.time.Instant.ofEpochSecond(seconds).atZone(REPORT_ZONE).toLocalDate()
+        val dates = ArrayList<LocalDate>(3)
+        fun consider(raw: Long) {
+            val seconds = epochSeconds(raw)
+            if (seconds <= 0L) return
+            val date = java.time.Instant.ofEpochSecond(seconds).atZone(REPORT_ZONE).toLocalDate()
+            // Ignore bogus sentinel timestamps (WeChat did not exist before 2011).
+            if (date.year >= 2010) dates += date
+        }
+        runCatching {
+            WeDatabaseApi.executeQuery("SELECT MIN(createTime) AS t FROM message", emptyArray())
+                .firstOrNull()?.let { rowLong(it, "t") } ?: 0L
+        }.getOrNull()?.let { consider(it) }
+        runCatching {
+            WeDatabaseApi.executeQuery(
+                "SELECT MIN(createTime) AS t FROM rcontact WHERE createTime > 0 " +
+                    "AND encryptUsername != '' AND (type & 1) != 0 AND (type & 8) = 0 AND (type & 32) = 0 " +
+                    "AND verifyFlag = 0 AND username NOT LIKE '%@%'",
+                emptyArray(),
+            ).firstOrNull()?.let { rowLong(it, "t") } ?: 0L
+        }.getOrNull()?.let { consider(it) }
+        runCatching {
+            if (WeMomentsApi.isActive) {
+                WeMomentsApi.rawQuerySnsInfo("SELECT MIN(createTime) AS t FROM SnsInfo").use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getLong(0) else 0L
+                }
+            } else 0L
+        }.getOrNull()?.let { consider(it) }
+        return dates.minOrNull()
+    }
+
+    private fun epochSeconds(raw: Long): Long = when {
+        raw <= 0L -> 0L
+        raw > 100_000_000_000L -> raw / 1000L
+        else -> raw
     }
 
     override fun onDisable() {
@@ -293,7 +392,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         ioExecutor.execute {
             runQuietly {
                 if (force) {
-                    generateForDate(today, force = true)
+                    generateForDate(today, force = true, skipEmpty = false)
                 } else {
                     generateCompletedDates(targets)
                 }
@@ -343,19 +442,27 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
 
     private fun generateCompletedDates(dates: List<LocalDate>) {
         for (date in dates) {
-            val ok = generateForDate(date, force = false)
-            if (!ok) break
+            when (generateForDate(date, force = false, skipEmpty = true)) {
+                GenerateOutcome.FAILED -> break
+                GenerateOutcome.EMPTY -> appendStatus(date.toString(), "generate", "skip_empty")
+                else -> {}
+            }
         }
     }
 
-    /** @return true when the report file was written successfully. */
-    private fun generateForDate(date: LocalDate, force: Boolean): Boolean {
+    /**
+     * @param skipEmpty when true, a day with no messages / friend adds / Moments produces no
+     * report file and no webhook call (still advances the automatic completed-date anchor).
+     * @return outcome; OK when written (webhook disabled or delivered), DELIVERY_FAILED when
+     * written but webhook failed, EMPTY when skipped as an empty day, FAILED on write error.
+     */
+    private fun generateForDate(date: LocalDate, force: Boolean, skipEmpty: Boolean = true): GenerateOutcome {
         val dateText = date.toString()
         lastDeliveryFailed = false
         debugLog { "generateForDate date=$dateText force=$force dbReady=${WeDatabaseApi.isReady} webhookEnabled=$webhookEnabled momentsActive=${WeMomentsApi.isActive}" }
         if (!WeDatabaseApi.isReady) {
             appendStatus(dateText, "skip", "database_not_ready")
-            return false
+            return GenerateOutcome.FAILED
         }
 
         val startEpoch = date.atStartOfDay(REPORT_ZONE).toEpochSecond()
@@ -380,6 +487,13 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         val messageRecords = queryMessageRecords(startEpoch, endEpoch, excluded)
         val contactChanges = queryContactChanges(startEpoch, endEpoch, excluded)
         val moments = queryMoments(startEpoch, endEpoch, excluded)
+        if (skipEmpty && messageRecords.length() == 0 && contactChanges.length() == 0 && moments.length() == 0) {
+            if (!force) {
+                cachedLastCompletedDate = dateText
+                lastCompletedDate = dateText
+            }
+            return GenerateOutcome.EMPTY
+        }
         val friendsTotal = queryFriendTotal()
         val summaryObj = buildSummary(messageRecords, contactChanges, moments)
         summaryObj.put("friends_total", friendsTotal)
@@ -438,7 +552,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
 
         if (!written) {
             appendStatus(dateText, "generate", "write_failed")
-            return false
+            return GenerateOutcome.FAILED
         }
 
         if (!force) {
@@ -457,7 +571,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
             else -> "webhook_failed_http=${postResult?.httpCode ?: -1} ${postResult?.message.orEmpty()}".trim()
         }
         appendStatus(dateText, if (force) "snapshot" else "generate", detail)
-        return true
+        return if (submit && !delivered) GenerateOutcome.DELIVERY_FAILED else GenerateOutcome.OK
     }
 
     private fun retryIfPending() {
@@ -1249,7 +1363,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         showToast(context, context.getString(R.string.daily_stats_toast_generating))
         ioExecutor.execute {
             if (inFlight.compareAndSet(false, true)) {
-                runQuietly { generateForDate(LocalDate.now(REPORT_ZONE), force = true) }
+                runQuietly { generateForDate(LocalDate.now(REPORT_ZONE), force = true, skipEmpty = false) }
                 showToast(context, context.getString(R.string.daily_stats_toast_generated))
             }
         }
