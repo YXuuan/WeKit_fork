@@ -72,7 +72,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
     override val noSwitchWidget = true
 
     private const val TAG = "DailyStatsReport"
-    private const val SCHEMA_VERSION = "2.5"
+    private const val SCHEMA_VERSION = "2.6"
     private const val REPORT_DIR = "reports"
     private const val STARTUP_CHECK_DELAY_SECONDS = 5L
     private const val DISPLAY_NAME_BATCH_SIZE = 400
@@ -86,6 +86,10 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
     private const val HISTORY_RETRY_BASE_MS = 4_000L
     private const val HISTORY_RETRY_MAX_MS = 30_000L
     private const val HISTORY_TICK_SECONDS = 60L
+    /** Cross-midnight reply latency: look back this many seconds for the previous message. */
+    private const val REPLY_LOOKBACK_SECONDS = 12L * 3600L
+    /** Replies longer than this (seconds) are not counted as a reply. */
+    private const val REPLY_MAX_GAP_SECONDS = 12L * 3600L
     private val WEEKDAY_LABELS = arrayOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 
     /** WeChat internal service / system conversation wxids. */
@@ -167,7 +171,38 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         val replySelfSamples: Int,
         val replyOtherSamples: Int,
         val foldedChats: List<String>,
+        val dailySummaries: JSONArray,
+        val dailyTypeStats: JSONArray,
+        val dailyHourStats: JSONArray,
+        val dailyObjectStats: JSONArray,
     )
+
+    private class ScopeSummaryAcc {
+        var messages = 0L
+        var sent = 0L
+        var received = 0L
+        var chars = 0L
+        var sentChars = 0L
+        var receivedChars = 0L
+        var voiceMessages = 0L
+        var voiceMs = 0L
+        var callCount = 0L
+        var callSeconds = 0L
+        var stickerCount = 0L
+        var imageCount = 0L
+        var videoCount = 0L
+        var fileCount = 0L
+        var fileBytes = 0L
+        var transferCount = 0L
+        var transferCents = 0L
+        var transferMaxCents = 0L
+        var redPacketCount = 0L
+        var nightMessages = 0L
+        val hours = HashSet<Int>()
+        val conversations = HashSet<String>()
+        val sentConversations = HashSet<String>()
+        val receivedConversations = HashSet<String>()
+    }
 
     private val inFlight = AtomicBoolean(false)
     private val ioExecutor: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { runnable ->
@@ -533,6 +568,10 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         payload.put("moments", moments)
         payload.put("reply_stats", replyStats)
         payload.put("group_members", groupMembers)
+        payload.put("daily_summaries", messageResult.dailySummaries)
+        payload.put("daily_type_stats", messageResult.dailyTypeStats)
+        payload.put("daily_hour_stats", messageResult.dailyHourStats)
+        payload.put("daily_object_stats", messageResult.dailyObjectStats)
         val foldedChatsArray = JSONArray()
         messageResult.foldedChats.forEach { foldedChatsArray.put(it) }
         payload.put("folded_chats", foldedChatsArray)
@@ -731,6 +770,38 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         fun kindOf(wxid: String): String = kindCache.getOrPut(wxid) {
             chatKindOf(wxid, officialSet, serviceSet, friendSet)
         }
+        val detailCache = HashMap<String, String>()
+        fun detailOf(wxid: String): String = detailCache.getOrPut(wxid) {
+            chatDetailOf(wxid, officialSet, serviceSet)
+        }
+        val scopeFirstMinute = HashMap<String, Int>()
+        val scopeLastMinute = HashMap<String, Int>()
+
+        // Cross-midnight seed: last direct-chat message in the lookback window before this day.
+        val anchorMap = HashMap<String, ReplyEvent>()
+        runCatching {
+            val lookStart = startEpoch - REPLY_LOOKBACK_SECONDS
+            val lookEnd = startEpoch - 1L
+            val anchorRows = WeDatabaseApi.executeQuery(
+                "SELECT talker, isSend, type, createTime FROM message " +
+                    "WHERE (createTime BETWEEN ? AND ?) OR (createTime BETWEEN ? AND ?)",
+                arrayOf<Any>(lookStart, lookEnd, lookStart * 1000L, lookEnd * 1000L),
+            )
+            for (row in anchorRows) {
+                val talker = rowStr(row, "talker")
+                if (talker.isEmpty() || talker in excluded || talker.isGroupChatWxId) continue
+                if (kindOf(talker) != "single") continue
+                val mtype = classifyMessageType(rowInt(row, "type"))
+                if (mtype in REPLY_EXCLUDED_TYPES) continue
+                val rawTs = rowLong(row, "createTime")
+                val ts = if (rawTs > 100_000_000_000L) rawTs / 1000L else rawTs
+                if (ts < lookStart || ts >= startEpoch) continue
+                val prev = anchorMap[talker]
+                if (prev == null || ts > prev.ts) {
+                    anchorMap[talker] = ReplyEvent(ts, rowInt(row, "isSend") == 1)
+                }
+            }
+        }
         var filteredRows = 0
 
         for (row in rows) {
@@ -749,6 +820,10 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
             val hour = (((created - startEpoch) / 3600L) % 24L).let {
                 ((it + 24L) % 24L).toInt()
             }
+            val scopeKey = detailOf(talker) + "|" + (talker in foldedSet)
+            val minute = (((created - startEpoch) / 60L).toInt()).coerceIn(0, 1439)
+            scopeFirstMinute[scopeKey] = minOf(scopeFirstMinute[scopeKey] ?: minute, minute)
+            scopeLastMinute[scopeKey] = maxOf(scopeLastMinute[scopeKey] ?: minute, minute)
             val callContent = rowStr(row, "call_content")
             val callLvBuffer = row["call_lvbuffer"] as? ByteArray
             val callMode = if (messageType == "voip") parseCallMode(callContent, callLvBuffer) else ""
@@ -789,7 +864,8 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         val memberIds = groupMemberStats.keys.mapTo(HashSet()) { it.member }
         val displayNames = loadDisplayNames(talkers + memberIds)
 
-        // Single-chat reply latency: adjacent opposite-direction message pairs within the day.
+        // Single-chat reply latency: adjacent opposite-direction message pairs; the lookback
+        // anchor lets a reply after midnight pair with a message sent before midnight.
         val allSelfGaps = ArrayList<Long>()
         val allOtherGaps = ArrayList<Long>()
         val replyArray = JSONArray()
@@ -798,11 +874,14 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
             val otherGaps = ArrayList<Long>()
             var prevSent: Boolean? = null
             var prevTs = 0L
-            for (event in events.sortedBy { it.ts }) {
+            val merged = ArrayList<ReplyEvent>(events.size + 1)
+            anchorMap[wxid]?.let { merged.add(it) }
+            merged.addAll(events)
+            for (event in merged.sortedBy { it.ts }) {
                 val prev = prevSent
                 if (prev != null) {
                     val gap = event.ts - prevTs
-                    if (gap >= 0L && event.sent != prev) {
+                    if (gap in 0L..REPLY_MAX_GAP_SECONDS && event.sent != prev) {
                         if (event.sent) selfGaps.add(gap) else otherGaps.add(gap)
                     }
                 }
@@ -821,6 +900,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
                 obj.put("self_median_seconds", medianRounded(selfGaps))
                 obj.put("other_median_seconds", medianRounded(otherGaps))
                 obj.put("is_folded", wxid in foldedSet)
+                obj.put("chat_detail", detailOf(wxid))
                 replyArray.put(obj)
             }
         }
@@ -844,6 +924,7 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
             obj.put("message_count", stat.count)
             obj.put("char_count", stat.chars)
             obj.put("is_folded", gmKey.group in foldedSet)
+            obj.put("chat_detail", "群聊")
             groupArray.put(obj)
         }
         val sorted = keyToCount.entries.sortedWith(
@@ -875,8 +956,158 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
             obj.put("is_folded", key.wxid in foldedSet)
             obj.put("is_friend", key.wxid in friendSet)
             obj.put("chat_kind", chatKindOf(key.wxid, officialSet, serviceSet, friendSet))
+            obj.put("chat_detail", detailOf(key.wxid))
             array.put(obj)
         }
+        // Derived rollup tables (small, single-dimension facts for dashboards): each row keeps
+        // explicit classification columns so filtering remains entirely on the WPS side.
+        val dailySummaries = JSONArray()
+        val dailyTypeStats = JSONArray()
+        val dailyHourStats = JSONArray()
+        val dailyObjectStats = JSONArray()
+        val scopeAcc = LinkedHashMap<String, ScopeSummaryAcc>()
+        val scopeMeta = HashMap<String, Pair<String, Boolean>>()
+        val typeAcc = LinkedHashMap<String, JSONObject>()
+        val hourAcc = LinkedHashMap<String, JSONObject>()
+        val objAcc = LinkedHashMap<String, JSONObject>()
+        fun addMetric(target: JSONObject, key: String, value: Long) {
+            if (value <= 0L) return
+            target.put(key, (target.optLong(key, 0L)) + value)
+        }
+        for (i in 0 until array.length()) {
+            val r = array.optJSONObject(i) ?: continue
+            val wxid = r.optString("wxid")
+            val chatDetail = r.optString("chat_detail", "单聊-好友")
+            val folded = r.optBoolean("is_folded", false)
+            val direction = r.optString("direction", "received")
+            val hour = r.optInt("hour", 0)
+            val mtype = r.optString("message_type", "other")
+            val tgroup = r.optString("type_group", "other")
+            val cnt = r.optLong("message_count", 0L)
+            val chars = r.optLong("char_count", 0L)
+            val sticker = r.optLong("sticker_count", 0L)
+            val voiceMs = r.optLong("voice_duration_ms", 0L)
+            val callSec = r.optLong("call_duration_seconds", 0L)
+            val transferCents = r.optLong("transfer_amount_cents", 0L)
+            val transferMax = r.optLong("transfer_max_cents", 0L)
+            val fileBytes = r.optLong("file_size_bytes", 0L)
+            val scopeKey = chatDetail + "|" + folded
+            val acc = scopeAcc.getOrPut(scopeKey) { ScopeSummaryAcc() }
+            if (!scopeMeta.containsKey(scopeKey)) scopeMeta[scopeKey] = chatDetail to folded
+            acc.messages += cnt
+            if (direction == "sent") { acc.sent += cnt; acc.sentChars += chars; acc.sentConversations.add(wxid) }
+            else { acc.received += cnt; acc.receivedChars += chars; acc.receivedConversations.add(wxid) }
+            acc.chars += chars
+            acc.conversations.add(wxid)
+            acc.hours.add(hour)
+            if (hour in 0..5) acc.nightMessages += cnt
+            when (mtype) {
+                "voice" -> { acc.voiceMessages += cnt; acc.voiceMs += voiceMs }
+                "voip" -> { acc.callCount += cnt; acc.callSeconds += callSec }
+                "sticker" -> acc.stickerCount += cnt
+                "image" -> acc.imageCount += cnt
+                "video" -> acc.videoCount += cnt
+                "file" -> { acc.fileCount += cnt; acc.fileBytes += fileBytes }
+                "transfer" -> {
+                    acc.transferCount += cnt
+                    acc.transferCents += transferCents
+                    if (transferMax > acc.transferMaxCents) acc.transferMaxCents = transferMax
+                }
+                "red_packet", "red_packet_cover" -> acc.redPacketCount += cnt
+            }
+            // type rollup (no hour)
+            val typeKey = listOf(chatDetail, folded.toString(), direction, mtype).joinToString("|")
+            val tObj = typeAcc.getOrPut(typeKey) {
+                JSONObject().apply {
+                    put("chat_detail", chatDetail)
+                    put("is_folded", folded)
+                    put("direction", direction)
+                    put("message_type", mtype)
+                    put("type_group", tgroup)
+                }
+            }
+            addMetric(tObj, "message_count", cnt)
+            addMetric(tObj, "char_count", chars)
+            addMetric(tObj, "sticker_count", sticker)
+            addMetric(tObj, "voice_duration_ms", voiceMs)
+            addMetric(tObj, "call_duration_seconds", callSec)
+            addMetric(tObj, "transfer_amount_cents", transferCents)
+            addMetric(tObj, "file_size_bytes", fileBytes)
+            // hour rollup
+            val hourKey = listOf(chatDetail, folded.toString(), hour.toString(), direction).joinToString("|")
+            val hObj = hourAcc.getOrPut(hourKey) {
+                JSONObject().apply {
+                    put("chat_detail", chatDetail)
+                    put("is_folded", folded)
+                    put("hour", hour)
+                    put("direction", direction)
+                }
+            }
+            addMetric(hObj, "message_count", cnt)
+            addMetric(hObj, "char_count", chars)
+            addMetric(hObj, "sticker_count", sticker)
+            addMetric(hObj, "voice_duration_ms", voiceMs)
+            addMetric(hObj, "call_duration_seconds", callSec)
+            addMetric(hObj, "transfer_amount_cents", transferCents)
+            addMetric(hObj, "file_size_bytes", fileBytes)
+            // object rollup (no hour, keeps type + direction; max single transfer in max field)
+            val objKey = listOf(chatDetail, folded.toString(), wxid, direction, mtype).joinToString("|")
+            val oObj = objAcc.getOrPut(objKey) {
+                JSONObject().apply {
+                    put("wxid", wxid)
+                    put("display_name", r.optString("display_name", wxid))
+                    put("chat_detail", chatDetail)
+                    put("is_folded", folded)
+                    put("direction", direction)
+                    put("message_type", mtype)
+                    put("type_group", tgroup)
+                }
+            }
+            addMetric(oObj, "message_count", cnt)
+            addMetric(oObj, "char_count", chars)
+            addMetric(oObj, "sticker_count", sticker)
+            addMetric(oObj, "voice_duration_ms", voiceMs)
+            addMetric(oObj, "call_duration_seconds", callSec)
+            addMetric(oObj, "transfer_amount_cents", transferCents)
+            addMetric(oObj, "file_size_bytes", fileBytes)
+            if (transferMax > oObj.optLong("transfer_max_cents", 0L)) oObj.put("transfer_max_cents", transferMax)
+        }
+        for ((scopeKey, acc) in scopeAcc) {
+            val meta = scopeMeta[scopeKey] ?: continue
+            val obj = JSONObject()
+            obj.put("chat_detail", meta.first)
+            obj.put("is_folded", meta.second)
+            obj.put("message_count", acc.messages)
+            obj.put("sent_messages", acc.sent)
+            obj.put("received_messages", acc.received)
+            obj.put("char_count", acc.chars)
+            obj.put("sent_chars", acc.sentChars)
+            obj.put("received_chars", acc.receivedChars)
+            obj.put("active_conversations", acc.conversations.size)
+            obj.put("sent_conversations", acc.sentConversations.size)
+            obj.put("received_conversations", acc.receivedConversations.size)
+            obj.put("active_hours", acc.hours.size)
+            obj.put("night_messages", acc.nightMessages)
+            if (acc.voiceMessages > 0L) obj.put("voice_messages", acc.voiceMessages)
+            if (acc.voiceMs > 0L) obj.put("voice_duration_ms", acc.voiceMs)
+            if (acc.callCount > 0L) obj.put("call_count", acc.callCount)
+            if (acc.callSeconds > 0L) obj.put("call_duration_seconds", acc.callSeconds)
+            if (acc.stickerCount > 0L) obj.put("sticker_count", acc.stickerCount)
+            if (acc.imageCount > 0L) obj.put("image_count", acc.imageCount)
+            if (acc.videoCount > 0L) obj.put("video_count", acc.videoCount)
+            if (acc.fileCount > 0L) obj.put("file_count", acc.fileCount)
+            if (acc.fileBytes > 0L) obj.put("file_size_bytes", acc.fileBytes)
+            if (acc.transferCount > 0L) obj.put("transfer_count", acc.transferCount)
+            if (acc.transferCents > 0L) obj.put("transfer_amount_cents", acc.transferCents)
+            if (acc.transferMaxCents > 0L) obj.put("transfer_max_single_cents", acc.transferMaxCents)
+            if (acc.redPacketCount > 0L) obj.put("red_packet_count", acc.redPacketCount)
+            scopeFirstMinute[scopeKey]?.let { obj.put("first_minute", it) }
+            scopeLastMinute[scopeKey]?.let { obj.put("last_minute", it) }
+            dailySummaries.put(obj)
+        }
+        for (obj in typeAcc.values) dailyTypeStats.put(obj)
+        for (obj in hourAcc.values) dailyHourStats.put(obj)
+        for (obj in objAcc.values) dailyObjectStats.put(obj)
         debugLog { "message groups=${keyToCount.size} talkers=${talkers.size} filteredRows=$filteredRows types=${keyToCount.map { it.key.messageType }.distinct()}" }
         debugLog {
             val byCode = rows.groupingBy { rowInt(it, "type") }.eachCount()
@@ -921,6 +1152,10 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
             replySelfSamples = allSelfGaps.size,
             replyOtherSamples = allOtherGaps.size,
             foldedChats = foldedSet.sorted(),
+            dailySummaries = dailySummaries,
+            dailyTypeStats = dailyTypeStats,
+            dailyHourStats = dailyHourStats,
+            dailyObjectStats = dailyObjectStats,
         )
     }
 
@@ -1228,6 +1463,20 @@ object DailyStatsReport : ClickableFeature(), WeDatabaseListenerApi.IInsertListe
         wxid in officialSet || wxid.startsWith("gh_") -> "official"
         wxid in serviceSet || wxid.endsWith("@app") -> "service"
         else -> "single"
+    }
+
+    /** Semantic conversation detail exported as a dimension; filtering stays on the WPS side. */
+    private fun chatDetailOf(
+        wxid: String,
+        officialSet: Set<String>,
+        serviceSet: Set<String>,
+    ): String = when {
+        wxid.isGroupChatWxId -> "群聊"
+        wxid in SERVICE_WXIDS -> "系统会话"
+        wxid in officialSet || wxid.startsWith("gh_") -> "公众号"
+        wxid in serviceSet || wxid.endsWith("@app") -> "服务通知"
+        wxid.endsWith("@openim") -> "单聊-企业微信"
+        else -> "单聊-好友"
     }
 
     private fun typeGroupOf(messageType: String): String = when (messageType) {
